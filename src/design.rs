@@ -256,7 +256,7 @@ impl Files {
                 .tooltip("Edit location   Ctrl+L")
                 .layout(Layout::new().width(Length::Fill).height(Length::Px(30.))),
         );
-        panel(3, Flow::Row, row)
+        let mut bar = panel(3, Flow::Row, row)
             .layout(Layout {
                 flow: Flow::Row,
                 width: Length::Fill,
@@ -265,7 +265,10 @@ impl Files {
                 gap: GAP,
                 ..Default::default()
             })
-            .class("path")
+            .class("path");
+        // Paint the box so it matches the edit field it turns into.
+        bar.paint_surface = true;
+        bar
     }
     pub fn toolbar(&self, width: f32, list: bool, sort: usize) -> Element {
         let mut bar = vec![
@@ -331,5 +334,57 @@ impl Files {
                 .class("place-name")
                 .layout(Layout::new().width(Length::Fill)),
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knave_ui::DisplayCommand;
+    struct Metrics;
+    impl TextMeasurer for Metrics {
+        fn measure(&mut self, text: &str, style: &knave_ui::TextStyle, width: f32) -> TextLayout {
+            TextLayout {
+                size: [
+                    (text.chars().count() as f32 * 8.0).min(width),
+                    style.line_height,
+                ],
+                carets: vec![],
+            }
+        }
+        fn measure_spans(
+            &mut self,
+            spans: &[knave_ui::TextSpan],
+            style: &knave_ui::TextStyle,
+            width: f32,
+        ) -> TextLayout {
+            let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+            self.measure(&text, style, width)
+        }
+    }
+    #[test]
+    fn path_bar_has_the_same_background_as_its_edit_field() {
+        let tmp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+        let mut app = crate::new_files(tmp.path().canonicalize().unwrap(), None).unwrap();
+        let mut ctx = knave_app::AppContext::headless([1000.0, 670.0], 1.0);
+        let mut fill = |app: &mut Files, editing: bool, id: u64| {
+            app.editing_path = editing;
+            app.path_fresh = editing;
+            app.render(&mut ctx).unwrap();
+            let size = ctx.inner_size();
+            app.scene.layout(size, &mut Metrics);
+            let b = app.scene.bounds(ElementId(id)).unwrap();
+            app.scene
+                .display_list(size, &mut Metrics)
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    DisplayCommand::Shape { bounds, paint, .. } if *bounds == b => paint.fill,
+                    _ => None,
+                })
+        };
+        let crumbs = fill(&mut app, false, 3);
+        assert!(crumbs.is_some(), "the crumb box is painted");
+        assert_eq!(crumbs, fill(&mut app, true, 109));
     }
 }
