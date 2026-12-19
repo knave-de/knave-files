@@ -57,3 +57,5 @@
 .chip { background-color: transparent; color: var(--text-secondary); }
 .chip:hover { background-color: var(--surface-selected); }
 .chip-on { background-color: var(--accent); color: var(--surface); font-weight: 600; }
+.trashbar { background-color: var(--surface-raised); padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.trash-title { font-size: 14px; font-weight: 600; }

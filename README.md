@@ -26,6 +26,8 @@ Files reads cached FreeDesktop thumbnails in the background. Files uses GIO and 
 | Trash, permanent deletion with confirmation | Delete, Shift+Delete |
 | Undo, redo, refresh | Ctrl+Z, Ctrl+Y, F5 |
 
+The sidebar's Trash row shows the home Trash as a folder view with icons, previews and, in list view, each item's original location and deletion date. Right-click an item to restore it, delete it permanently or see its properties. The bar above the view empties the Trash after an inline confirmation. Trashed items cannot be opened, renamed or moved in place; restore them first. The Devices section lists mounted volumes and unmounted removable filesystems: click one to open it, mounting it first if needed, and right-click a mounted one to unmount it. System mounts stay out of the list.
+
 Use Settings for global defaults. Changes to view, sorting and hidden files in a folder override those defaults independently. Preferences and shared operation history live under `$XDG_STATE_HOME/knave-files` or `~/.local/state/knave-files`.
 
 ## Desktop integration

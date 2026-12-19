@@ -79,11 +79,10 @@ impl Files {
                 29 => "Hidden",
                 16 => "New file",
                 17 => "Rename",
-                23 | 24 => "Trash",
+                23 | 24 | 51 => "Trash",
                 25 => "Back",
                 26 => "Forward",
                 31 => "Search",
-                52 => "Volumes",
                 _ => title,
             };
             let mut line = row(
