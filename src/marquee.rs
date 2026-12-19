@@ -156,6 +156,7 @@ impl Files {
                     || self.preview.is_some()
                     || self.properties.is_some()
                     || self.scene.capture().is_some()
+                    || self.in_rename_field(p)
                 {
                     return Ok(false);
                 }
