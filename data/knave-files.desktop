@@ -1,10 +1,13 @@
 [Desktop Entry]
-Name=Knave Files
-Comment=Browse and manage files
-Exec=knave-files %f
-Icon=knave-files
 Type=Application
+Name=Knave Files
+GenericName=File Manager
+Comment=Browse and manage files
+Exec=knave-files %U
+Icon=knave-files
+Terminal=false
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;
-Terminal=false
+Keywords=files;folders;explorer;browser;
+StartupNotify=true
 StartupWMClass=knave-files

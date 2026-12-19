@@ -2169,6 +2169,20 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
     }
     Ok(app)
 }
+/// The folder to open for a launch argument: a path or a `file://` URI, as
+/// launchers pass with `%U`. A file opens the folder that holds it.
+fn launch_dir(arg: &std::ffi::OsStr) -> PathBuf {
+    let path = arg
+        .to_str()
+        .filter(|s| s.starts_with("file://"))
+        .and_then(clipboard::decode)
+        .unwrap_or_else(|| PathBuf::from(arg));
+    if path.is_file() {
+        path.parent().map_or_else(home, Path::to_path_buf)
+    } else {
+        path
+    }
+}
 fn main() -> AppResult {
     let arg = env::args_os().nth(1);
     match arg.as_deref().and_then(|s| s.to_str()) {
@@ -2178,7 +2192,7 @@ fn main() -> AppResult {
             return Ok(());
         }
         Some("--help" | "-h") => {
-            println!("knave-files [DIRECTORY]");
+            println!("knave-files [DIRECTORY | FILE | file:// URI]");
             return Ok(());
         }
         _ => {}
@@ -2196,7 +2210,7 @@ fn main() -> AppResult {
             .filter(|p| p.is_absolute() && p.is_dir())
             .unwrap_or_else(home)
     } else {
-        arg.map_or_else(home, PathBuf::from)
+        arg.map_or_else(home, |a| launch_dir(&a))
     }
     .canonicalize()?;
     let app = new_files(dir, picker)?;
@@ -2495,5 +2509,21 @@ mod pin_tests {
         assert_eq!(app.prefs.pins, vec![a]);
         let saved = fs::read_to_string(super::state().join("preferences.json")).unwrap();
         assert!(!saved.contains("marks"), "{saved}");
+    }
+}
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+    #[test]
+    fn launchers_can_pass_folders_files_and_file_uris() {
+        let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+        let dir = root.path().join("a b");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("c.txt"), b"x").unwrap();
+        assert_eq!(launch_dir(dir.as_os_str()), dir);
+        assert_eq!(launch_dir(dir.join("c.txt").as_os_str()), dir);
+        let uri = clipboard::uri(&dir.join("c.txt"));
+        assert!(uri.contains("%20"), "{uri}");
+        assert_eq!(launch_dir(std::ffi::OsStr::new(&uri)), dir);
     }
 }

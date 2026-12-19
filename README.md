@@ -7,7 +7,9 @@ cargo run --locked -- ~/Downloads
 scripts/install.sh --user
 ```
 
-Use `scripts/install.sh --system` for a system installation. The launcher handles directories. Installation preserves your current default file manager and portal preferences.
+Use `scripts/install.sh --system` for a system installation, or `make install` (with `PREFIX` and `DESTDIR`) for packaging. Each installs the binary, the launcher, the icon and the optional FileChooser portal backend. The launcher opens folders, and a file or `file://` URI opens the folder that holds it. Installation preserves your current default file manager and portal preferences.
+
+`scripts/package-release.sh <tag>` builds the release archive with its own `install.sh`.
 
 Files reads cached FreeDesktop thumbnails in the background. Files uses GIO and GVfs for opening files, trash and volumes, util-linux for device discovery, ripgrep for content search, and wl-clipboard for reading file offers on Wayland. Set `TERMINAL` to a terminal executable, or install Kitty.
 
