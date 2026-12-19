@@ -10,3 +10,12 @@ permissions:
 jobs:
   ci:
     uses: knave-de/.github/.github/workflows/app-ci.yml@master
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Smoke-test release packaging and installer
+        run: bash scripts/check-release-package.sh
