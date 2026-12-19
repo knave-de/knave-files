@@ -1,0 +1,176 @@
+use super::*;
+use knave_ui::UiImage;
+use std::{
+    io::{Cursor, Read},
+    os::unix::fs::OpenOptionsExt,
+};
+
+enum Content {
+    Picture(UiImage),
+    Text(String),
+}
+pub struct Preview {
+    path: PathBuf,
+    result: mpsc::Receiver<Content>,
+    content: Option<Content>,
+}
+
+fn load(path: &Path) -> Result<Content, String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err("Select a regular file to preview".into());
+    }
+    let mut bytes = Vec::new();
+    let mut reader = file.take(8192);
+    reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.starts_with(b"%PDF-") {
+        let out = Command::new("prlimit")
+            .args([
+                "--cpu=5",
+                "--as=536870912",
+                "--",
+                "pdftoppm",
+                "-singlefile",
+                "-scale-to",
+                "1440",
+                "-png",
+            ])
+            .arg(path)
+            .output()
+            .map_err(|_| "PDF previews require prlimit and pdftoppm")?;
+        if !out.status.success() {
+            return Err("Unable to preview this PDF".into());
+        }
+        bytes = out.stdout;
+    } else if image::guess_format(&bytes).is_ok() {
+        reader
+            .into_inner()
+            .take(32 * 1024 * 1024)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err("Image exceeds the 32 MiB preview limit".into());
+        }
+    } else {
+        if bytes.contains(&0) {
+            return Err("Preview unavailable for this file type".into());
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        return Ok(Content::Text(if text.is_empty() {
+            "Empty file".into()
+        } else {
+            text.into_owned()
+        }));
+    }
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    decoder.limits(limits);
+    let mut image = decoder.decode().map_err(|e| e.to_string())?;
+    if image.width().max(image.height()) > 1440 {
+        image = image.thumbnail(1440, 1440)
+    }
+    UiImage::from_rgba(image.width(), image.height(), image.into_rgba8().into_raw())
+        .map(Content::Picture)
+        .ok_or("Invalid image".into())
+}
+impl Preview {
+    pub fn start(path: PathBuf, ctx: &AppContext) -> Self {
+        let (tx, result) = mpsc::channel();
+        let source = path.clone();
+        let wake = ctx.wake_handle();
+        std::thread::spawn(move || {
+            let content = load(&source).unwrap_or_else(Content::Text);
+            if tx.send(content).is_ok()
+                && let Some(w) = wake
+            {
+                w.wake();
+            }
+        });
+        Self {
+            path,
+            result,
+            content: None,
+        }
+    }
+    pub fn collect(&mut self) -> bool {
+        if let Ok(content) = self.result.try_recv() {
+            self.content = Some(content);
+            true
+        } else {
+            false
+        }
+    }
+    pub fn view(&self, ctx: &AppContext) -> Element {
+        let [w, h] = ctx.inner_size();
+        let body = match &self.content {
+            Some(Content::Picture(image)) => design::image_element(7, image.clone(), 1.)
+                .layout(Layout::new().width(Length::Fill).height(Length::Fill)),
+            Some(Content::Text(value)) => {
+                scroll(8, text(7, value).layout(Layout::new().width(Length::Fill)))
+            }
+            None => text(7, "Loading preview…"),
+        };
+        let header = panel(
+            3,
+            Flow::Row,
+            vec![
+                text(4, name(&self.path))
+                    .ellipsize(true)
+                    .class("heading")
+                    .layout(Layout::new().width(Length::Fill)),
+                btn(74, "Close   Esc").layout(Layout::new().width(Length::Px(112.))),
+            ],
+        )
+        .class("palette-head");
+        let card = Element::new(2, Widget::Panel)
+            .class("palette")
+            .layout(Layout {
+                width: Length::Px((w - 48.).min(960.)),
+                height: Length::Px(h - 48.),
+                gap: 8.,
+                ..Default::default()
+            })
+            .children(vec![header, body]);
+        panel(1, Flow::Column, vec![card]).layout(Layout {
+            width: Length::Fill,
+            height: Length::Fill,
+            align: Align::Center,
+            padding: 24.,
+            ..Default::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recognizes_image_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picture");
+        image::RgbImage::new(32, 24)
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        assert!(matches!(load(&path), Ok(Content::Picture(_))));
+        fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(load(&path).is_err());
+    }
+    #[test]
+    fn text_is_bounded_and_special_files_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample");
+        fs::write(&path, "a".repeat(10000)).unwrap();
+        assert!(matches!(load(&path),Ok(Content::Text(s)) if s.len()==8192));
+        assert!(load(dir.path()).is_err());
+        assert!(load(Path::new("/dev/zero")).is_err());
+    }
+}

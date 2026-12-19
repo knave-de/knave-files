@@ -1,0 +1,1852 @@
+mod chooser;
+mod clipboard;
+mod conflict;
+mod design;
+mod desktop;
+mod ops;
+mod palette;
+mod picker;
+mod preview;
+mod search;
+mod selection;
+mod thumbnails;
+mod watch;
+use knave_app::{AppContext, AppResult, Application, KeyEvent, WindowOptions};
+use knave_ui::toolkit::*;
+use ops::{Job, Op};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
+const PAGE: usize = 240;
+#[derive(Default, Serialize, Deserialize, Clone, Copy)]
+struct Pref {
+    list: Option<bool>,
+    hidden: Option<bool>,
+    sort: Option<usize>,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    #[serde(default)]
+    recent: Vec<u64>,
+    defaults: Pref,
+    folders: HashMap<PathBuf, Pref>,
+    pins: Vec<PathBuf>,
+    marks: Vec<PathBuf>,
+}
+struct Entry {
+    id: u64,
+    path: PathBuf,
+    folder: bool,
+    size: u64,
+    modified: u64,
+    created: u64,
+}
+impl Entry {
+    fn new(path: PathBuf) -> Self {
+        let m = path.symlink_metadata().ok();
+        let time = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |t| t.as_secs())
+        };
+        Self {
+            id: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
+            folder: path.is_dir(),
+            size: m.as_ref().map_or(0, |m| m.len()),
+            modified: m.as_ref().map_or(0, |m| time(m.modified())),
+            created: m.as_ref().map_or(0, |m| time(m.created())),
+            path,
+        }
+    }
+}
+fn name(p: &Path) -> String {
+    p.file_name()
+        .unwrap_or(p.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+fn size(n: u64) -> String {
+    let mut x = n as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
+        if x < 1024. {
+            return format!("{x:.1} {unit}");
+        }
+        x /= 1024.
+    }
+    format!("{x:.1} PiB")
+}
+fn home() -> PathBuf {
+    env::var_os("HOME").map_or_else(|| PathBuf::from("/"), Into::into)
+}
+fn state() -> PathBuf {
+    env::var_os("XDG_STATE_HOME")
+        .map_or_else(|| home().join(".local/state"), PathBuf::from)
+        .join("knave-files")
+}
+fn context(id: u64, commands: &[u64], child: Element, height: f32) -> Element {
+    let items = commands
+        .iter()
+        .filter_map(|command| {
+            COMMANDS
+                .iter()
+                .find(|(key, _)| key == command)
+                .map(|(key, label)| MenuItem::option(*key, *label))
+        })
+        .collect();
+    Element::new(
+        id,
+        Widget::ContextMenu {
+            label: String::new(),
+            items,
+        },
+    )
+    .without_surface()
+    .class("context")
+    .layout(Layout {
+        width: Length::Fill,
+        height: Length::Px(height),
+        ..Default::default()
+    })
+    .children(vec![child])
+}
+fn btn(id: u64, label: &str) -> Element {
+    Element::new(id, Widget::Button(label.into())).layout(Layout::new().width(Length::Px(
+        match id {
+            10..=13 => 40.,
+            15 | 16 | 41 | 40 | 14 | 42 | 43 => 88.,
+            100..=103 => 115.,
+            _ => 200.,
+        },
+    )))
+}
+fn text(id: u64, label: impl Into<String>) -> Element {
+    Element::new(id, Widget::Text(label.into()))
+}
+fn panel(id: u64, flow: Flow, children: Vec<Element>) -> Element {
+    Element::new(id, Widget::Panel)
+        .without_surface()
+        .layout(Layout {
+            flow,
+            width: Length::Fill,
+            gap: 6.,
+            ..Default::default()
+        })
+        .children(children)
+}
+fn scroll(id: u64, content: Element) -> Element {
+    Element::new(id, Widget::Scroll)
+        .layout(Layout {
+            width: Length::Fill,
+            height: Length::Fill,
+            ..Default::default()
+        })
+        .children(vec![content])
+}
+const SORT: [&str; 5] = ["Name ↑", "Name ↓", "Modified", "Created", "Size"];
+const COMMANDS: &[(u64, &str)] = &[
+    (15, "New folder   Ctrl+N"),
+    (16, "New file"),
+    (17, "Rename   F2"),
+    (54, "Sort by name"),
+    (29, "Toggle hidden files   Ctrl+H"),
+    (28, "Bookmark   Ctrl+D"),
+    (18, "Properties   Ctrl+I"),
+    (19, "Open terminal   Ctrl+`"),
+    (20, "Copy   Ctrl+C"),
+    (21, "Cut   Ctrl+X"),
+    (22, "Paste   Ctrl+V"),
+    (23, "Trash   Delete"),
+    (24, "Delete permanently"),
+    (25, "Undo   Ctrl+Z"),
+    (26, "Redo   Ctrl+Y"),
+    (27, "Pin / unpin"),
+    (30, "Reset folder"),
+    (31, "Search contents"),
+    (32, "Settings"),
+    (33, "Select all"),
+    (34, "Copy path"),
+    (35, "Open"),
+    (36, "Create link"),
+    (37, "Open with…"),
+    (38, "Open undo tree"),
+    (51, "Trash · restore"),
+    (52, "Volumes"),
+    (41, "Change sorting"),
+];
+struct Search {
+    rx: mpsc::Receiver<std::io::Result<Vec<Entry>>>,
+    cancel: Arc<AtomicBool>,
+    query: String,
+}
+struct Worker {
+    id: u64,
+    name: String,
+    rx: mpsc::Receiver<std::io::Result<String>>,
+    progress: Arc<ops::Progress>,
+    history: bool,
+    cut: Option<String>,
+}
+impl Worker {
+    fn label(&self) -> String {
+        let item = self.progress.item.load(Ordering::Relaxed);
+        let total = self.progress.total.load(Ordering::Relaxed);
+        let bytes = self.progress.bytes.load(Ordering::Relaxed);
+        let status = if self.progress.cancelled.load(Ordering::Relaxed) {
+            "Cancelling…".to_owned()
+        } else if total == 0 {
+            "Waiting…".to_owned()
+        } else if bytes > 0 {
+            format!("{item}/{total} · {} written", size(bytes))
+        } else {
+            format!("{item}/{total}")
+        };
+        format!("{status}    {}", self.name)
+    }
+}
+struct Files {
+    previews: thumbnails::Previews,
+    watch: Option<watch::Watch>,
+    filtered: bool,
+    highlight: usize,
+    picker: Option<picker::Picker>,
+    save_name: String,
+    search: Option<Search>,
+    pending: Vec<Op>,
+    conflict: Option<conflict::Conflict>,
+    scene: Scene,
+    dir: PathBuf,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    items: Vec<Entry>,
+    selected: BTreeSet<usize>,
+    cursor: Option<usize>,
+    anchor: Option<usize>,
+    modifiers: KeyModifiers,
+    prefs: Settings,
+    mode: u64,
+    input: String,
+    status: String,
+    page: usize,
+    clip: Vec<PathBuf>,
+    cut: bool,
+    ownership: Option<Arc<AtomicBool>>,
+    clipboard: String,
+    workers: Vec<Worker>,
+    next_worker: u64,
+    places: Vec<PathBuf>,
+    wide: bool,
+    columns: usize,
+    bus: Option<zbus::blocking::Connection>,
+    branches: Vec<u64>,
+
+    history_error: Option<String>,
+    consuming_cut: bool,
+    actions: Vec<desktop::Place>,
+    listing: Option<mpsc::Receiver<std::io::Result<Vec<desktop::Place>>>>,
+    listing_error: Option<String>,
+    preview: Option<preview::Preview>,
+}
+impl Files {
+    fn prefs(&self) -> (bool, bool, usize) {
+        let p = self
+            .prefs
+            .folders
+            .get(&self.dir)
+            .copied()
+            .unwrap_or_default();
+        let d = self.prefs.defaults;
+        (
+            p.list.or(d.list).unwrap_or(false),
+            p.hidden.or(d.hidden).unwrap_or(false),
+            p.sort.or(d.sort).unwrap_or(0) % 5,
+        )
+    }
+    fn read(&mut self) -> AppResult {
+        let (_, hidden, sort) = self.prefs();
+        let matcher = picker::Matcher::new(self.picker.as_ref());
+        let mut items = fs::read_dir(&self.dir)?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|p| hidden || !name(p).starts_with('.'))
+            .map(Entry::new)
+            .filter(|e| matcher.as_ref().is_none_or(|m| m.accepts(e)))
+            .collect::<Vec<_>>();
+        items.sort_by_cached_key(|e| (!e.folder, name(&e.path).to_lowercase()));
+        match sort {
+            1 => items.reverse(),
+            2 => items.sort_by_key(|e| std::cmp::Reverse(e.modified)),
+            3 => items.sort_by_key(|e| std::cmp::Reverse(e.created)),
+            4 => items.sort_by_key(|e| std::cmp::Reverse(e.size)),
+            _ => {}
+        }
+        self.items = items;
+        self.filtered = false;
+        self.reset();
+        Ok(())
+    }
+    fn reset(&mut self) {
+        // Rebuilt rows reuse element IDs. Never resume a gesture on a replacement row.
+        let _ = self.scene.event(Input::Cancel);
+        self.anchor = None;
+        if let Some(old) = self.search.take() {
+            old.cancel.store(true, Ordering::Relaxed)
+        }
+        self.selected.clear();
+        self.cursor = None;
+        self.page = 0;
+    }
+    fn open(&mut self, p: PathBuf, history: bool) -> AppResult {
+        if !p.is_dir() {
+            if self.picker.is_some() {
+                return Err("Select the file and confirm".into());
+            }
+            Command::new("gio").arg("open").arg(p).spawn()?;
+            return Ok(());
+        }
+        let prev = std::mem::replace(&mut self.dir, p);
+        if let Err(e) = self.read() {
+            self.dir = prev;
+            return Err(e);
+        }
+        if history && prev != self.dir {
+            self.back.push(prev);
+            self.forward.clear()
+        }
+        Ok(())
+    }
+    fn paths(&self) -> Vec<PathBuf> {
+        self.selected
+            .iter()
+            .map(|i| self.items[*i].path.clone())
+            .collect()
+    }
+    fn footer_label(&self) -> String {
+        let bytes: u64 = self.selected.iter().map(|i| self.items[*i].size).sum();
+        let selection = if self.selected.is_empty() {
+            String::new()
+        } else {
+            format!("   ·   {} selected   {}", self.selected.len(), size(bytes))
+        };
+        format!("{} items{selection}    {}", self.items.len(), self.status)
+    }
+
+    fn update_selection(&mut self, previous: BTreeSet<usize>, ctx: &mut AppContext) -> AppResult {
+        for &index in previous.symmetric_difference(&self.selected) {
+            if index / PAGE == self.page {
+                self.scene.set_widget(
+                    ElementId(1000 + index as u64),
+                    Widget::Selectable {
+                        label: String::new(),
+                        selected: self.selected.contains(&index),
+                    },
+                )?;
+            }
+        }
+        self.scene.set_text(ElementId(82), self.footer_label())?;
+        ctx.request_redraw();
+        Ok(())
+    }
+    fn render(&mut self, ctx: &mut AppContext) -> AppResult {
+        if let Some(preview) = &self.preview {
+            self.scene.replace(preview.view(ctx))?;
+            ctx.request_redraw();
+            return Ok(());
+        }
+        if self.mode == 42 {
+            let palette = self.palette(ctx)?;
+            self.scene.replace(palette)?;
+            self.scene.set_focus(Some(ElementId(71)))?;
+            ctx.request_redraw();
+            return Ok(());
+        }
+        if self.watch.as_ref().is_none_or(|w| w.path != self.dir)
+            && let Some(wake) = ctx.wake_handle()
+        {
+            self.watch = Some(watch::Watch::new(self.dir.clone(), wake));
+        }
+        self.wide = ctx.inner_size()[0] >= 760.;
+        self.columns = ((ctx.inner_size()[0] - if self.wide { 222. } else { 30. }) / 126.)
+            .floor()
+            .clamp(2., 14.) as usize;
+        ctx.set_title(format!(
+            "{} | {}",
+            self.picker
+                .as_ref()
+                .map_or("Knave Files", |p| p.title.as_str()),
+            self.dir.display()
+        ));
+        let (list, _, sort) = self.prefs();
+        let mut root = vec![self.toolbar(ctx.inner_size()[0], list, sort)];
+        self.places = vec![home(), home().join("Downloads"), "/".into()];
+        self.places
+            .extend(self.prefs.pins.iter().chain(&self.prefs.marks).cloned());
+        if let Ok(m) = fs::read_to_string("/proc/self/mounts") {
+            for line in m.lines() {
+                if let Some(p) = line.split_whitespace().nth(1).filter(|p| {
+                    p.starts_with("/run/media/")
+                        || p.starts_with("/mnt/")
+                        || p.starts_with("/media/")
+                }) {
+                    self.places.push(p.replace("\\040", " ").into())
+                }
+            }
+        }
+        let mut side = vec![text(5, "Places").class("section")];
+        for (i, p) in self.places.iter().take(500).enumerate() {
+            if i == 2 {
+                if self.picker.is_none() {
+                    side.push(self.place(51, "Trash", self.mode == 51).drop_target())
+                }
+                side.push(text(126, "Devices").class("section"));
+            }
+            if i == 3 {
+                side.push(text(127, "Saved").class("section"))
+            }
+            let label = match i {
+                0 => "Home".into(),
+                2 => "File system".into(),
+                _ => name(p),
+            };
+            side.push(
+                self.place(
+                    500 + i as u64,
+                    &label,
+                    self.dir == *p && !matches!(self.mode, 32 | 38 | 51 | 52),
+                )
+                .drop_target(),
+            );
+            if i == 2 && self.picker.is_none() {
+                side.push(self.place(52, "Volumes", self.mode == 52))
+            }
+        }
+        if self.picker.is_none() {
+            side.extend([
+                self.place(57, "Pin here", false)
+                    .drop_target()
+                    .tooltip("Drag files or folders here to pin them"),
+                text(128, "Tools").class("section"),
+                self.place(38, "Undo tree", self.mode == 38),
+                self.place(32, "Settings", self.mode == 32),
+            ])
+        }
+        let mut body = vec![];
+        if self.wide {
+            body.push(
+                scroll(6, panel(7, Flow::Column, side))
+                    .layout(Layout {
+                        width: Length::Px(193.),
+                        height: Length::Fill,
+                        ..Default::default()
+                    })
+                    .class("side"),
+            )
+        }
+        if self.mode == 0 {
+            self.previews.load(
+                self.items.chunks(PAGE).nth(self.page).unwrap_or_default(),
+                ctx.wake_handle(),
+            );
+        }
+        let mut entries = vec![];
+        if list {
+            entries.push(
+                panel(
+                    130,
+                    Flow::Row,
+                    vec![
+                        text(131, "Name")
+                            .class("muted")
+                            .layout(Layout::new().width(Length::Fill)),
+                        text(132, "Size")
+                            .class("muted")
+                            .layout(Layout::new().width(Length::Px(96.))),
+                        text(133, "Modified")
+                            .class("muted")
+                            .layout(Layout::new().width(Length::Px(165.))),
+                    ],
+                )
+                .class("columns"),
+            );
+        }
+        for (i, e) in self
+            .items
+            .iter()
+            .enumerate()
+            .skip(self.page * PAGE)
+            .take(if self.mode == 0 { PAGE } else { 0 })
+        {
+            let label = name(&e.path);
+            let mut el = Element::new(
+                1000 + i as u64,
+                Widget::Selectable {
+                    label: String::new(),
+                    selected: self.selected.contains(&i),
+                },
+            )
+            .class(if e.folder { "folder" } else { "file" })
+            .layout(Layout {
+                width: Length::Fill,
+                flow: if list { Flow::Row } else { Flow::Column },
+                align: Align::Center,
+                gap: 4.,
+                height: Length::Px(if list { 40. } else { 108. }),
+                ..Default::default()
+            })
+            .children(vec![
+                design::item(1000000000 + 2 * i as u64, e, list, self.previews.get(e.id)),
+                text(1000000001 + 2 * i as u64, label)
+                    .text_wrap(knave_ui::TextWrap::None)
+                    .ellipsize(true)
+                    .layout(Layout::new().width(Length::Fill))
+                    .class(if list { "list-name" } else { "grid-name" }),
+            ])
+            .drag_source(e.id, name(&e.path));
+            if list {
+                let date = chrono::DateTime::from_timestamp(e.modified as i64, 0)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%b %e, %Y  %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                el.children.push(
+                    text(
+                        2000000000 + 2 * i as u64,
+                        if e.folder {
+                            "—".to_owned()
+                        } else {
+                            size(e.size)
+                        },
+                    )
+                    .class("muted")
+                    .layout(Layout::new().width(Length::Px(96.))),
+                );
+                el.children.push(
+                    text(2000000001 + 2 * i as u64, date)
+                        .class("muted")
+                        .layout(Layout::new().width(Length::Px(165.))),
+                );
+            }
+            el = el.tooltip(e.path.display().to_string());
+            if e.folder {
+                el = el.drop_target()
+            }
+            if self.cut && self.clip.contains(&e.path) {
+                el = el.class("cut")
+            }
+            if self.picker.is_none() {
+                let ids = [35, 37, 17, 20, 21, 34, 27, 18, 23, 24];
+                el = context(
+                    60000 + (i % PAGE) as u64,
+                    &ids,
+                    el,
+                    if list { 40. } else { 108. },
+                );
+            }
+            entries.push(el)
+        }
+        if self.items.is_empty() {
+            entries.push(text(8, "No items to display"))
+        }
+        let flow = if list {
+            Flow::Column
+        } else {
+            Flow::Grid {
+                columns: self.columns,
+            }
+        };
+        let mut content = panel(9, flow, entries).class(if list { "rows" } else { "contents" });
+        if self.mode != 0 {
+            let prompt = match self.mode {
+                53 => "A file with this name exists. Replace it?",
+                18 => "Properties",
+                51 => "Trash",
+                52 => "Volumes",
+                14 => "Find names",
+                15 => "New folder",
+                16 => "New file",
+                17 => "Rename",
+                24 => "Permanently delete selection? Type DELETE",
+                31 => "Find text",
+                48 => "Destination already exists",
+                38 => "Undo tree · choose a state",
+                42 => "Commands",
+                44 => "Location",
+                _ => "Settings",
+            };
+            let mut fields = vec![text(70, prompt).class("heading")];
+            if self.mode == 53 {
+                fields.push(text(77, &self.save_name));
+                fields.push(btn(98, "Replace"))
+            } else if self.mode == 18 {
+                fields.push(text(76, &self.input));
+            } else if matches!(self.mode, 51 | 52) {
+                if self.actions.is_empty() {
+                    fields.push(text(
+                        76,
+                        if self.listing.is_some() {
+                            "Loading…"
+                        } else if let Some(e) = &self.listing_error {
+                            e
+                        } else if self.mode == 51 {
+                            "Trash is empty"
+                        } else {
+                            "No volumes found"
+                        },
+                    ))
+                }
+                for (i, action) in self.actions.iter().take(500).enumerate() {
+                    fields.push(
+                        btn(4000000000 + i as u64, &action.label)
+                            .class("device-row")
+                            .ellipsize(true)
+                            .tooltip(action.label.clone())
+                            .layout(Layout::new().width(Length::Fill)),
+                    )
+                }
+            } else if self.mode == 48 {
+                if let Some(c) = &self.conflict {
+                    fields.push(text(149, c.path.display().to_string()));
+                    match c.kind {
+                        conflict::Kind::Merge => {
+                            fields.push(text(150,"Review matching files individually. Unrelated items stay in place."));
+                            fields.push(btn(55, "Merge folders"))
+                        }
+                        conflict::Kind::Replace => {
+                            fields.push(text(
+                                150,
+                                "Replacing this file makes the entire batch irreversible.",
+                            ));
+                            fields.push(btn(56, "Replace file"))
+                        }
+                        _ => {}
+                    }
+                }
+                fields.extend([btn(49, "Keep both"), btn(50, "Skip this item")]);
+            } else if self.mode == 38 {
+                self.branches.clear();
+                if let Some(error) = &self.history_error {
+                    fields.push(text(
+                        76,
+                        format!("{error}\nResolve the conflict, then choose a state to retry."),
+                    ));
+                }
+                match ops::branches(&state()) {
+                    Ok(rows) => {
+                        if rows.is_empty() {
+                            fields.push(text(77, "No file operations yet"))
+                        }
+                        for (i, (id, label, enabled, current)) in rows.into_iter().enumerate() {
+                            self.branches.push(id);
+                            let mut b = if current && !enabled {
+                                text(300 + i as u64, &label).class("history-current")
+                            } else {
+                                btn(300 + i as u64, &label).class("device-row")
+                            }
+                            .ellipsize(true)
+                            .tooltip(label)
+                            .layout(Layout::new().width(Length::Fill));
+                            b.enabled = enabled || current;
+                            fields.push(b)
+                        }
+                    }
+                    Err(e) => fields.push(text(77, e.to_string())),
+                }
+                fields.push(btn(25, "Undo current operation"));
+            } else if self.mode == 32 {
+                let d = self.prefs.defaults;
+                fields.extend([
+                    btn(
+                        45,
+                        if d.list.unwrap_or(false) {
+                            "Default view · List"
+                        } else {
+                            "Default view · Grid"
+                        },
+                    ),
+                    btn(
+                        46,
+                        if d.hidden.unwrap_or(false) {
+                            "Hidden · Show"
+                        } else {
+                            "Hidden · Hide"
+                        },
+                    ),
+                    btn(47, SORT[d.sort.unwrap_or(0) % 5]),
+                    btn(30, "Reset current folder"),
+                ])
+            } else {
+                let mut edit = TextEdit::new(&self.input)?;
+                edit.select_all();
+                fields.push(
+                    Element::new(71, Widget::TextInput(edit))
+                        .layout(Layout::new().width(Length::Fill)),
+                );
+                fields.push(btn(73, "Confirm"))
+            }
+            let page = matches!(self.mode, 32 | 38 | 51 | 52);
+            fields.push(btn(74, if page { "Back to files" } else { "Cancel" }));
+            content = panel(75, Flow::Column, fields)
+                .class(if page { "settings-group" } else { "dialog" })
+                .layout(Layout {
+                    width: Length::Fill,
+                    max_width: Some(630.),
+                    gap: 8.,
+                    ..Default::default()
+                })
+        }
+        let mut viewport = scroll(80, content);
+        if self.mode == 0 && self.picker.is_none() {
+            let mut container = context(59999, &[15, 16, 22, 19, 29, 32], viewport, 0.);
+            container.layout.height = Length::Fill;
+            viewport = container;
+        }
+        if self.mode != 0 {
+            viewport = viewport.layout(Layout {
+                width: Length::Fill,
+                height: Length::Fill,
+                align: if matches!(self.mode, 32 | 38 | 51 | 52) {
+                    Align::Start
+                } else {
+                    Align::Center
+                },
+                padding: 24.,
+                ..Default::default()
+            })
+        }
+        body.push(viewport);
+        root.push(panel(81, Flow::Row, body).layout(Layout {
+            flow: Flow::Row,
+            width: Length::Fill,
+            height: Length::Fill,
+            gap: 0.,
+            ..Default::default()
+        }));
+        for task in &self.workers {
+            root.push(
+                panel(
+                    task.id,
+                    Flow::Row,
+                    vec![
+                        text(task.id + 1, task.label())
+                            .class("muted")
+                            .ellipsize(true)
+                            .text_wrap(knave_ui::TextWrap::None)
+                            .layout(Layout::new().width(Length::Fill)),
+                        btn(task.id + 2, "Cancel").layout(Layout::new().width(Length::Px(88.))),
+                    ],
+                )
+                .class("transfer-row"),
+            );
+        }
+        let free = rustix::fs::statvfs(&self.dir)
+            .map(|v| size(v.f_bavail * v.f_frsize))
+            .unwrap_or_default();
+        let mut footer = vec![
+            text(82, self.footer_label())
+                .class("muted")
+                .layout(Layout::new().width(Length::Fill)),
+            text(86, format!("{free} free"))
+                .class("muted")
+                .layout(Layout::new().width(Length::Px(122.))),
+        ];
+        if self.items.len() > PAGE {
+            footer.extend([btn(83, "Previous"), btn(84, "Next")])
+        }
+        if let Some(request) = &self.picker
+            && self.mode == 0
+        {
+            if !request.choices.is_empty() {
+                root.push(picker::choice_bar(request))
+            }
+            root.push(self.picker_bar(request)?)
+        }
+        root.push(panel(85, Flow::Row, footer).class("footer"));
+        self.scene.replace(
+            panel(1, Flow::Column, root)
+                .layout(Layout {
+                    height: Length::Fill,
+                    width: Length::Fill,
+                    gap: 0.,
+                    ..Default::default()
+                })
+                .class("root"),
+        )?;
+        if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 51 | 52 | 53) {
+            self.scene.set_focus(Some(ElementId(71)))?
+        }
+        ctx.request_redraw();
+        Ok(())
+    }
+    fn transfer(&mut self, batch: Vec<Op>, ctx: &AppContext) -> AppResult {
+        self.conflict = conflict::Conflict::next(&batch)?;
+        if self.conflict.is_some() {
+            self.pending = batch;
+            self.mode = 48
+        } else if !batch.is_empty() {
+            self.run(Job::Run(batch), ctx)?
+        } else {
+            self.consuming_cut = false
+        }
+        Ok(())
+    }
+    fn run(&mut self, job: Job, ctx: &AppContext) -> AppResult {
+        let history = matches!(job, Job::Undo | Job::Redo | Job::Branch(_));
+        let cut = std::mem::take(&mut self.consuming_cut).then(|| self.clipboard.clone());
+        if self.workers.len() >= 3 {
+            return Err("Three operations are already running".into());
+        }
+        if !self.workers.is_empty() && (history || self.workers.iter().any(|w| w.history)) {
+            return Err("Wait for current operations before changing history".into());
+        }
+        let label = match &job {
+            Job::Run(ops) => match ops.first() {
+                Some(Op::Copy(a, b)) => {
+                    format!("Copy {} to {}", name(a), b.parent().unwrap_or(b).display())
+                }
+                Some(Op::Move(a, b)) => {
+                    format!("Move {} to {}", name(a), b.parent().unwrap_or(b).display())
+                }
+                Some(Op::Trash(a)) => format!("Trash {}", name(a)),
+                Some(Op::Delete(a)) => format!("Delete {}", name(a)),
+                Some(Op::Restore(a, _)) => format!("Restore {}", name(a)),
+                _ => "File operation".into(),
+            },
+            Job::Desktop(action) => action.label.clone(),
+            Job::Undo => "Undo".into(),
+            Job::Redo => "Redo".into(),
+            Job::Branch(id) => format!("Switch to state #{id}"),
+        };
+        let (tx, rx) = mpsc::channel();
+        self.history_error = None;
+        let progress = Arc::new(ops::Progress {
+            wake: ctx.wake_handle(),
+            ..Default::default()
+        });
+        self.workers.push(Worker {
+            id: self.next_worker,
+            name: label,
+            rx,
+            progress: progress.clone(),
+            history,
+            cut,
+        });
+        self.next_worker += 3;
+        let wake = ctx.wake_handle();
+        std::thread::spawn(move || {
+            let _ = tx.send(ops::work(&state(), job, &progress));
+            if let Some(w) = wake {
+                w.wake();
+            }
+        });
+        self.status = "Working…".into();
+        Ok(())
+    }
+    fn save(&self) -> AppResult {
+        fs::create_dir_all(state())?;
+        let mut f = tempfile::NamedTempFile::new_in(state())?;
+        serde_json::to_writer(&mut f, &self.prefs)?;
+        f.persist(state().join("preferences.json"))?;
+        Ok(())
+    }
+    fn submit(&mut self, ctx: &mut AppContext) -> AppResult {
+        let mode = std::mem::take(&mut self.mode);
+        let s = std::mem::take(&mut self.input);
+        match mode {
+            44 => {
+                let p = if s == "~" {
+                    home()
+                } else if let Some(rest) = s.strip_prefix("~/") {
+                    home().join(rest)
+                } else {
+                    self.dir.join(s)
+                };
+                self.open(p.canonicalize()?, true)?
+            }
+            15..=17 => {
+                let p = ops::child(&self.dir, &s)?;
+                let op = if mode == 17 {
+                    let a = self.paths().pop().ok_or("Select a file")?;
+                    Op::Move(a.clone(), ops::child(a.parent().unwrap(), &s)?)
+                } else {
+                    Op::Create(p, mode == 15)
+                };
+                self.run(Job::Run(vec![op]), ctx)?
+            }
+            24 if s == "DELETE" => self.run(
+                Job::Run(self.paths().into_iter().map(Op::Delete).collect()),
+                ctx,
+            )?,
+            14 | 31 => {
+                let (tx, rx) = mpsc::channel();
+                let dir = self.dir.clone();
+                let hidden = self.prefs().1;
+                let wake = ctx.wake_handle();
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.reset();
+                self.search = Some(Search {
+                    rx,
+                    cancel: cancel.clone(),
+                    query: s.clone(),
+                });
+                self.status = "Searching…".into();
+                std::thread::spawn(move || {
+                    let _ = tx.send(search::find(&dir, &s, mode == 31, hidden, &cancel));
+                    if let Some(w) = wake {
+                        w.wake();
+                    }
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn command(&mut self, id: u64, ctx: &mut AppContext) -> AppResult {
+        self.status.clear();
+        if self.picker.is_some() {
+            match id {
+                94 => {
+                    ctx.close();
+                    return Ok(());
+                }
+                95 => return self.accept(ctx, false),
+                98 if self.mode == 53 => return self.accept(ctx, true),
+                35 if self.paths().first().is_some_and(|p| !p.is_dir()) => {
+                    return self.accept(ctx, false);
+                }
+                10..=15
+                | 29
+                | 31
+                | 33
+                | 35
+                | 40
+                | 41
+                | 43
+                | 44
+                | 73
+                | 74
+                | 83
+                | 84
+                | 100..=103
+                | 500.. => {}
+                _ => return Ok(()),
+            }
+        }
+        if self.mode == 42 {
+            if id == 74 {
+                self.mode = 0;
+                self.input.clear();
+                return Ok(());
+            }
+            let chosen = if id == 73 {
+                self.matches().get(self.highlight).map(|v| v.0)
+            } else {
+                id.checked_sub(200)
+                    .filter(|n| COMMANDS.iter().any(|(k, _)| k == n))
+            };
+            let Some(chosen) = chosen else { return Ok(()) };
+            self.prefs.recent.retain(|n| *n != chosen);
+            self.prefs.recent.insert(0, chosen);
+            self.prefs.recent.truncate(3);
+            self.save()?;
+            self.mode = 0;
+            return self.command(chosen, ctx);
+        }
+        if id == 42 {
+            self.highlight = 0
+        }
+        if id == 54 {
+            self.prefs.folders.entry(self.dir.clone()).or_default().sort = Some(0);
+            self.save()?;
+            return self.read();
+        }
+        if id == 73 {
+            return self.submit(ctx);
+        }
+        if self.mode == 48 && !matches!(id, 49 | 50 | 55 | 56) {
+            self.pending.clear();
+            self.conflict = None;
+            self.consuming_cut = false
+        }
+        if !matches!(id, 4000000000..=4000000499) {
+            self.actions.clear();
+        }
+        self.listing = None;
+        self.mode = 0;
+        self.input.clear();
+        let paths = self.paths();
+        let one = paths.first().cloned().unwrap_or_else(|| self.dir.clone());
+        let (list, hidden, sort) = self.prefs();
+        match id {
+            10 => {
+                if let Some(p) = self.back.pop() {
+                    self.forward.push(self.dir.clone());
+                    self.open(p, false)?
+                }
+            }
+            11 => {
+                if let Some(p) = self.forward.pop() {
+                    self.back.push(self.dir.clone());
+                    self.open(p, false)?
+                }
+            }
+            12 => {
+                if let Some(p) = self.dir.parent() {
+                    self.open(p.to_owned(), true)?
+                }
+            }
+            13 => self.read()?,
+            14..=17 | 24 | 31 | 32 | 42 | 44 => {
+                if id == 17 && paths.len() != 1 {
+                    return Err("Select one item".into());
+                }
+                if id == 24 && paths.is_empty() {
+                    return Err("Select items to delete".into());
+                }
+                self.mode = id;
+                self.input = match id {
+                    17 => name(&one),
+                    44 => self.dir.display().to_string(),
+                    _ => String::new(),
+                }
+            }
+            18 => {
+                use std::os::unix::fs::MetadataExt;
+                let m = one.symlink_metadata()?;
+                self.mode = 18;
+                self.input = format!(
+                    "{} · {} · permissions {:o} · uid {}",
+                    one.display(),
+                    size(m.len()),
+                    m.mode() & 0o7777,
+                    m.uid()
+                )
+            }
+            19 => {
+                Command::new(env::var_os("TERMINAL").unwrap_or_else(|| "kitty".into()))
+                    .current_dir(&self.dir)
+                    .spawn()?;
+            }
+            20 | 21 | 34 => {
+                if paths.is_empty() {
+                    return Err("Select a file".into());
+                }
+                self.clipboard = paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.ownership = if id != 34 && env::var_os("WAYLAND_DISPLAY").is_some() {
+                    clipboard::offer(&paths, id == 21, &self.clipboard, ctx.wake_handle()).ok()
+                } else {
+                    None
+                };
+                if self.ownership.is_none() {
+                    ctx.clipboard_store(self.clipboard.clone())?;
+                }
+                self.clip = paths;
+                self.cut = id == 21;
+                self.status = if self.cut { "Cut" } else { "Copied" }.into()
+            }
+            22 | 36 => {
+                let external = clipboard::read();
+                let data = if external.is_some() {
+                    String::new()
+                } else {
+                    ctx.clipboard_load()?
+                };
+                let local = data == self.clipboard && !self.clip.is_empty();
+                let moving = external.as_ref().map_or(local && self.cut, |(_, cut)| *cut);
+                let src = if let Some((paths, _)) = external {
+                    paths
+                } else if local {
+                    self.clip.clone()
+                } else {
+                    data.lines()
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                        .collect()
+                };
+                if src.is_empty() {
+                    return Err("Clipboard contains no files".into());
+                }
+                let mut batch = vec![];
+                for a in src {
+                    let mut b = self.dir.join(a.file_name().ok_or("Invalid source")?);
+                    if id == 36 {
+                        batch.push(Op::Link(a, b))
+                    } else if moving {
+                        batch.push(Op::Move(a, b))
+                    } else {
+                        if a == b {
+                            b = self.dir.join(format!("Copy of {}", name(&a)))
+                        }
+                        batch.push(Op::Copy(a, b))
+                    }
+                }
+                self.consuming_cut = moving && id == 22;
+                self.transfer(batch, ctx)?
+            }
+            49 | 50 | 55 | 56 => {
+                let mut batch = std::mem::take(&mut self.pending);
+                self.conflict
+                    .take()
+                    .ok_or("No active conflict")?
+                    .resolve(&mut batch, id)?;
+                self.transfer(batch, ctx)?
+            }
+            23 => self.run(Job::Run(paths.into_iter().map(Op::Trash).collect()), ctx)?,
+            25 => self.run(Job::Undo, ctx)?,
+            26 => self.run(Job::Redo, ctx)?,
+            27 | 28 => {
+                let set = if id == 27 {
+                    &mut self.prefs.pins
+                } else {
+                    &mut self.prefs.marks
+                };
+                if set.contains(&one) {
+                    set.retain(|p| p != &one)
+                } else {
+                    set.push(one)
+                }
+                self.save()?
+            }
+            29 | 30 | 40 | 41 | 45..=47 => {
+                let p = self.prefs.folders.entry(self.dir.clone()).or_default();
+                let d = &mut self.prefs.defaults;
+                match id {
+                    29 => p.hidden = Some(!hidden),
+                    30 => *p = Pref::default(),
+                    40 => p.list = Some(!list),
+                    41 => p.sort = Some((sort + 1) % 5),
+                    45 => d.list = Some(!d.list.unwrap_or(false)),
+                    46 => d.hidden = Some(!d.hidden.unwrap_or(false)),
+                    _ => d.sort = Some((d.sort.unwrap_or(0) + 1) % 5),
+                }
+                self.save()?;
+                self.read()?;
+                if id >= 45 {
+                    self.mode = 32
+                }
+            }
+            37 => desktop::open_with(&mut self.bus, &one)?,
+            38 => self.mode = 38,
+            51 | 52 => {
+                let (tx, rx) = mpsc::channel();
+                self.listing = Some(rx);
+                self.listing_error = None;
+                let wake = ctx.wake_handle();
+                std::thread::spawn(move || {
+                    let result = if id == 51 {
+                        desktop::trash()
+                    } else {
+                        desktop::volumes()
+                    };
+                    if tx.send(result).is_ok()
+                        && let Some(w) = wake
+                    {
+                        w.wake();
+                    }
+                });
+                self.mode = id
+            }
+            4000000000..=4000000499
+                if !self.actions.is_empty() && (id - 4000000000) < self.actions.len() as u64 =>
+            {
+                let item = self.actions[(id - 4000000000) as usize].clone();
+                self.actions.clear();
+                if let Some((path, uri)) = item.restore {
+                    self.run(Job::Run(vec![Op::Restore(path, uri)]), ctx)?
+                } else if let Some(path) = item.open {
+                    self.open(path, true)?
+                } else {
+                    self.run(Job::Desktop(item), ctx)?
+                }
+            }
+            300..=320 => self.run(Job::Branch(self.branches[(id - 300) as usize]), ctx)?,
+            33 => self.selected = (0..self.items.len()).collect(),
+            35 => {
+                if !paths.is_empty() {
+                    self.open(one, true)?
+                }
+            }
+            43 => {
+                if let Some(s) = self.search.take() {
+                    s.cancel.store(true, Ordering::Relaxed)
+                }
+            }
+            57 => self.command(27, ctx)?,
+            74 => {
+                self.selected.clear();
+                self.anchor = None;
+                self.cursor = None
+            }
+            83 => self.page = self.page.saturating_sub(1),
+            84 => {
+                if (self.page + 1) * PAGE < self.items.len() {
+                    self.page += 1
+                }
+            }
+            100..=103 => {
+                if let Some(p) = self.dir.ancestors().nth((id - 100) as usize) {
+                    self.open(p.to_owned(), true)?
+                }
+            }
+            200..=299 => self.command(id - 200, ctx)?,
+            500..=999 => self.open(self.places[(id - 500) as usize].clone(), true)?,
+            1000.. => {
+                let i = (id - 1000) as usize;
+                if i >= self.items.len() {
+                    return Ok(());
+                }
+                if self.picker.as_ref().is_none_or(|p| p.multiple)
+                    && (self.modifiers.control || self.modifiers.shift)
+                {
+                    self.select_index(i, self.modifiers.shift, self.modifiers.control);
+                } else if let Some(picker) = &self.picker
+                    && !self.items[i].folder
+                {
+                    if picker.save {
+                        self.save_name = name(&self.items[i].path)
+                    }
+                    if picker.multiple {
+                        if !self.selected.insert(i) {
+                            self.selected.remove(&i);
+                        }
+                    } else {
+                        self.selected = BTreeSet::from([i]);
+                    }
+                    self.cursor = Some(i)
+                } else if self.selected.len() == 1 && self.selected.contains(&i) {
+                    self.open(self.items[i].path.clone(), true)?
+                } else {
+                    self.select_index(i, false, false)
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn dispatch(&mut self, id: u64, ctx: &mut AppContext) -> AppResult {
+        if id >= 9000000000 {
+            if let Some(worker) = self.workers.iter().find(|w| w.id + 2 == id) {
+                worker.progress.cancelled.store(true, Ordering::Relaxed);
+                self.scene
+                    .set_text(ElementId(worker.id + 1), worker.label())?;
+                ctx.request_redraw();
+            }
+            return Ok(());
+        }
+        if self.preview.take().is_some() {
+            self.mode = 0;
+            return self.render(ctx);
+        }
+        if self.mode == 0
+            && self.picker.is_none()
+            && (1000..1000 + self.items.len() as u64).contains(&id)
+        {
+            let index = (id - 1000) as usize;
+            let toggle = self.modifiers.control;
+            let extend = self.modifiers.shift;
+            if toggle || extend || self.selected.len() != 1 || !self.selected.contains(&index) {
+                let previous = self.selected.clone();
+                self.select_index(index, extend, toggle);
+                return self.update_selection(previous, ctx);
+            }
+        }
+        if let Err(e) = self.command(id, ctx) {
+            self.status = e.to_string()
+        }
+        self.render(ctx)
+    }
+}
+impl Application for Files {
+    fn drag_uris(&mut self, source: ElementId) -> Option<(Vec<u8>, u8)> {
+        if self.picker.is_some() {
+            return None;
+        }
+        let i = source.0.checked_sub(1000)? as usize;
+        let paths = if self.selected.contains(&i) {
+            self.paths()
+        } else {
+            vec![self.items.get(i)?.path.clone()]
+        };
+        let bytes = paths
+            .iter()
+            .map(|p| format!("{}\r\n", clipboard::uri(p)))
+            .collect::<String>()
+            .into_bytes();
+        Some((
+            bytes,
+            u8::from(self.modifiers.control) | u8::from(self.modifiers.shift) << 1,
+        ))
+    }
+    fn drop_uris(
+        &mut self,
+        bytes: Vec<u8>,
+        private: bool,
+        point: [f32; 2],
+        ctx: &mut AppContext,
+    ) -> AppResult {
+        if self.picker.is_some() || self.mode != 0 {
+            return Ok(());
+        }
+        let (flags, data) = if private {
+            let Some((&flags, data)) = bytes.split_first() else {
+                return Ok(());
+            };
+            (flags, data)
+        } else {
+            (1, bytes.as_slice())
+        };
+        let Ok(data) = std::str::from_utf8(data) else {
+            return Ok(());
+        };
+        let paths = data
+            .lines()
+            .filter_map(clipboard::decode)
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            self.status = "Only local file URLs are supported".into();
+            return self.render(ctx);
+        }
+        let hit = |id| {
+            self.scene.bounds(ElementId(id)).is_some_and(|r| {
+                point[0] >= r.x
+                    && point[0] < r.x + r.width
+                    && point[1] >= r.y
+                    && point[1] < r.y + r.height
+            })
+        };
+        if hit(51) || hit(57) {
+            if hit(57) {
+                for path in paths {
+                    if !self.prefs.pins.contains(&path) {
+                        self.prefs.pins.push(path)
+                    }
+                }
+                if let Err(e) = self.save() {
+                    self.status = e.to_string()
+                }
+            } else if private {
+                if let Err(e) = self.run(Job::Run(paths.into_iter().map(Op::Trash).collect()), ctx)
+                {
+                    self.status = e.to_string()
+                }
+            } else {
+                self.status = "Only Files windows can move items to Trash".into();
+            }
+            return self.render(ctx);
+        }
+        let mut dest = self.dir.clone();
+        for (i, e) in self
+            .items
+            .iter()
+            .enumerate()
+            .skip(self.page * PAGE)
+            .take(PAGE)
+        {
+            if e.folder && hit(1000 + i as u64) {
+                dest = e.path.clone();
+                break;
+            }
+        }
+        for (i, p) in self.places.iter().enumerate().take(500) {
+            if hit(500 + i as u64) && p.is_dir() {
+                dest = p.clone();
+                break;
+            }
+        }
+        let mods = KeyModifiers {
+            control: flags & 1 != 0,
+            shift: flags & 2 != 0,
+            ..Default::default()
+        };
+        if let Err(e) =
+            selection::drop_batch(paths, &dest, mods).and_then(|batch| self.transfer(batch, ctx))
+        {
+            self.status = e.to_string()
+        }
+        self.render(ctx)
+    }
+
+    fn modifiers_changed(&mut self, mods: KeyModifiers) {
+        self.modifiers = mods
+    }
+    fn resized(&mut self, ctx: &mut AppContext) -> AppResult {
+        self.render(ctx)
+    }
+
+    fn scene(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+    fn ready(&mut self, _: &mut dyn TextMeasurer, ctx: &mut AppContext) -> AppResult {
+        self.render(ctx)
+    }
+    fn action(&mut self, a: Action, ctx: &mut AppContext) -> AppResult {
+        match a {
+            Action::TextChanged(ElementId(96), s)
+            | Action::Cut {
+                id: ElementId(96),
+                text: s,
+                ..
+            } => self.save_name = s,
+            Action::Submitted(ElementId(96), s) => {
+                self.save_name = s;
+                self.dispatch(95, ctx)?
+            }
+            Action::Drop { .. } if self.picker.is_some() => {}
+            Action::Toggled(ElementId(id @ 8000000000..=8000000031), checked) => {
+                if let Some(choice) = self
+                    .picker
+                    .as_mut()
+                    .and_then(|p| p.choices.get_mut((id - 8000000000) as usize))
+                    && choice.options.is_empty()
+                {
+                    choice.value = checked.to_string();
+                    self.render(ctx)?;
+                }
+            }
+            Action::Selected(ElementId(id @ 8000000000..=8000000031), selected) => {
+                if let Some(choice) = self
+                    .picker
+                    .as_mut()
+                    .and_then(|p| p.choices.get_mut((id - 8000000000) as usize))
+                    && let Some((value, _)) = selected
+                        .checked_sub(1)
+                        .and_then(|n| choice.options.get(n as usize))
+                {
+                    choice.value = value.clone();
+                    self.scene.set_focus(None)?;
+                    self.render(ctx)?;
+                }
+            }
+            Action::Selected(ElementId(99), id) => {
+                if let Some(picker) = &mut self.picker
+                    && id > 0
+                    && id as usize <= picker.filters.len()
+                {
+                    picker.current = Some(id as usize - 1);
+                    self.scene.set_focus(None)?;
+                    if let Err(e) = self.read() {
+                        self.status = e.to_string()
+                    }
+                    self.render(ctx)?;
+                }
+            }
+            Action::Selected(ElementId(owner @ 59999..=60239), id) => {
+                if owner != 59999 {
+                    let i = self.page * PAGE + (owner - 60000) as usize;
+                    if i >= self.items.len() {
+                        return Ok(());
+                    }
+                    if !self.selected.contains(&i) {
+                        self.selected = BTreeSet::from([i]);
+                        self.cursor = Some(i)
+                    }
+                }
+                self.dispatch(id, ctx)?
+            }
+            Action::Activated(ElementId(id)) => self.dispatch(id, ctx)?,
+            Action::TextChanged(_, s) | Action::Cut { text: s, .. } => {
+                self.input = s;
+                if self.mode == 42 {
+                    self.highlight = 0;
+                    self.render(ctx)?
+                }
+            }
+            Action::Submitted(_, s) => {
+                self.input = s;
+                self.dispatch(73, ctx)?
+            }
+            Action::Drop {
+                payload,
+                target: Some(ElementId(id)),
+                ..
+            } => {
+                if let Err(e) = self.drop_items(payload, id, ctx) {
+                    self.status = e.to_string()
+                }
+                self.render(ctx)?
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn wake(&mut self, _: &mut dyn TextMeasurer, ctx: &mut AppContext) -> AppResult {
+        if self.preview.as_mut().is_some_and(preview::Preview::collect) {
+            self.render(ctx)?
+        }
+
+        if let Some(result) = self.listing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.listing = None;
+            if matches!(self.mode, 51 | 52) {
+                match result {
+                    Ok(items) => self.actions = items,
+                    Err(e) => self.listing_error = Some(e.to_string()),
+                }
+                self.render(ctx)?;
+            }
+        }
+        if self.previews.collect() && self.mode == 0 {
+            self.render(ctx)?
+        }
+        if self.workers.is_empty()
+            && self.search.is_none()
+            && !self.filtered
+            && self.mode == 0
+            && self.watch.as_ref().is_some_and(|w| w.take())
+        {
+            let selected = self.paths();
+            let page = self.page;
+            match self.read() {
+                Ok(()) => {
+                    self.selected = self
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, e)| selected.contains(&e.path).then_some(i))
+                        .collect();
+                    self.page = page.min(self.items.len().saturating_sub(1) / PAGE);
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+            self.render(ctx)?;
+        }
+        if self
+            .ownership
+            .as_ref()
+            .is_some_and(|o| !o.load(Ordering::Acquire))
+        {
+            self.ownership = None;
+            self.cut = false;
+            self.clip.clear();
+            self.render(ctx)?;
+        }
+        if let Some(result) = self.search.as_ref().and_then(|s| s.rx.try_recv().ok()) {
+            let query = self.search.take().unwrap().query;
+            match result {
+                Ok(mut items) => {
+                    if let Some(matcher) = picker::Matcher::new(self.picker.as_ref()) {
+                        items.retain(|e| matcher.accepts(e));
+                    }
+                    self.items = items;
+                    self.filtered = true;
+                    self.reset();
+                    self.status = format!("Results for {query} · F5 to clear")
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+            self.render(ctx)?;
+        }
+        let mut completed = Vec::new();
+        self.workers.retain(|w| {
+            let result = match w.rx.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(std::io::Error::other("Operation interrupted"))
+                }
+                Err(mpsc::TryRecvError::Empty) => return true,
+            };
+            completed.push((
+                w.history,
+                w.progress.cancelled.load(Ordering::Relaxed),
+                w.cut.clone(),
+                result,
+            ));
+            false
+        });
+        if self.mode != 42 && self.preview.is_none() {
+            for w in &self.workers {
+                let id = ElementId(w.id + 1);
+                let label = w.label();
+                if matches!(self.scene.widget(id),Some(Widget::Text(old)) if *old!=label) {
+                    self.scene.set_text(id, label)?;
+                    ctx.request_redraw();
+                }
+            }
+        }
+        let refresh = !completed.is_empty();
+        for (history, cancelled, cut, r) in completed {
+            if history
+                && let Err(e) = &r
+                && !cancelled
+            {
+                self.history_error = Some(e.to_string());
+                if self.mode == 0 {
+                    self.mode = 38;
+                }
+            }
+            if cut.as_ref() == Some(&self.clipboard) && self.cut {
+                self.clip.retain(|p| p.symlink_metadata().is_ok());
+                if self.clip.is_empty() {
+                    self.cut = false;
+                    if ctx.clipboard_load().ok().as_ref() == Some(&self.clipboard) {
+                        let _ = ctx.clipboard_store(String::new());
+                    }
+                }
+            }
+            if r.is_err() || self.status == "Working…" {
+                self.status = r.unwrap_or_else(|e| e.to_string());
+            }
+        }
+        if refresh {
+            if self.mode == 0
+                && self.search.is_none()
+                && !self.filtered
+                && let Err(e) = self.read()
+            {
+                self.status = e.to_string()
+            }
+            self.render(ctx)?
+        }
+        Ok(())
+    }
+    fn file_dropped(&mut self, p: PathBuf, ctx: &mut AppContext) -> AppResult {
+        if self.picker.is_some() {
+            return Ok(());
+        }
+        if let Some(n) = p.file_name() {
+            let b = self.dir.join(n);
+            if let Err(e) = self.transfer(vec![Op::Copy(p, b)], ctx) {
+                self.status = e.to_string()
+            }
+            self.render(ctx)?
+        }
+        Ok(())
+    }
+    fn close_requested(&mut self, ctx: &mut AppContext) -> AppResult<bool> {
+        if !self.workers.is_empty() {
+            self.status = "Wait for the operation or cancel it".into();
+            self.render(ctx)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+    fn key_event(&mut self, e: &KeyEvent, ctx: &mut AppContext) -> AppResult<bool> {
+        if !e.pressed {
+            return Ok(false);
+        }
+        use Key::*;
+        if self.preview.is_some() {
+            if !e.repeat && matches!(e.key, Escape | Space) {
+                self.dispatch(74, ctx)?
+            }
+            return Ok(true);
+        }
+        let shift = e.modifiers.shift;
+        if self.mode == 42 {
+            let n = self.matches().len().max(1);
+            match e.key {
+                Up => self.highlight = (self.highlight + n - 1) % n,
+                Down => self.highlight = (self.highlight + 1) % n,
+                Enter | Escape => {
+                    self.dispatch(if e.key == Escape { 74 } else { 73 }, ctx)?;
+                    return Ok(true);
+                }
+                _ => return Ok(false),
+            }
+            self.render(ctx)?;
+            return Ok(true);
+        }
+        if self.picker.is_some() && self.mode == 0 {
+            if e.key == Escape {
+                ctx.close();
+                return Ok(true);
+            }
+            if self.scene.focus() == Some(ElementId(96)) {
+                return Ok(false);
+            }
+        }
+        let id = if e.key == Escape {
+            74
+        } else if self.mode != 0 {
+            return Ok(false);
+        } else if e.modifiers.control {
+            match e.key {
+                Left => 10,
+                Right => 11,
+                Character(c) => match c {
+                    'r' => 13,
+                    'f' => 14,
+                    'n' => 15,
+                    'l' => 44,
+                    'k' => 42,
+                    'h' => 29,
+                    'a' => 33,
+                    'c' if shift => 34,
+                    'c' => 20,
+                    'x' => 21,
+                    'v' => 22,
+                    'z' => 25,
+                    'y' => 26,
+                    'd' if shift => 27,
+                    'd' => 28,
+                    'i' => 18,
+                    '`' => 19,
+                    _ => return Ok(false),
+                },
+                _ => return Ok(false),
+            }
+        } else {
+            match e.key {
+                Backspace => 12,
+                Enter => 35,
+                F5 => 13,
+                F2 => 17,
+                Delete if shift => 24,
+                Delete => 23,
+                ContextMenu => 42,
+                Space => {
+                    if e.repeat {
+                        return Ok(true);
+                    }
+                    if let Some(path) = self.paths().into_iter().next() {
+                        self.preview = Some(preview::Preview::start(path, ctx));
+                        self.mode = 60;
+                    } else {
+                        self.status = "Select a file to preview".into()
+                    }
+                    self.render(ctx)?;
+                    return Ok(true);
+                }
+                Left | Right | Up | Down | Character('h' | 'j' | 'k' | 'l') => {
+                    let step = if self.prefs().0 {
+                        1
+                    } else {
+                        self.columns as isize
+                    };
+                    let delta = match e.key {
+                        Left | Character('h') => -1,
+                        Right | Character('l') => 1,
+                        Up | Character('k') => -step,
+                        _ => step,
+                    };
+                    if !self.items.is_empty() {
+                        let i = self.cursor.map_or(0, |i| {
+                            i.saturating_add_signed(delta).min(self.items.len() - 1)
+                        });
+                        let previous = self.selected.clone();
+                        self.select_index(i, shift, false);
+                        if self.page == i / PAGE && self.picker.is_none() && self.mode == 0 {
+                            self.update_selection(previous, ctx)?
+                        } else {
+                            self.page = i / PAGE;
+                            self.render(ctx)?
+                        }
+                    }
+                    return Ok(true);
+                }
+                _ => return Ok(false),
+            }
+        };
+        self.dispatch(id, ctx)?;
+        Ok(true)
+    }
+}
+fn main() -> AppResult {
+    let arg = env::args_os().nth(1);
+    match arg.as_deref().and_then(|s| s.to_str()) {
+        Some("--portal") => return chooser::serve(),
+        Some("--version" | "-V") => {
+            println!("knave-files {}", env!("KNAVE_DISPLAY_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!("knave-files [DIRECTORY]");
+            return Ok(());
+        }
+        _ => {}
+    }
+    let picker: Option<picker::Picker> = if arg.as_deref() == Some(std::ffi::OsStr::new("--choose"))
+    {
+        Some(serde_json::from_reader(std::io::stdin().lock())?)
+    } else {
+        None
+    };
+    let dir = if let Some(request) = &picker {
+        request
+            .folder
+            .clone()
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .unwrap_or_else(home)
+    } else {
+        arg.map_or_else(home, PathBuf::from)
+    }
+    .canonicalize()?;
+    let save_name = picker
+        .as_ref()
+        .and_then(|r| r.name.clone())
+        .unwrap_or_default();
+    let mut scene = Scene::new(text(1, "Loading…"))?;
+    scene.set_stylesheet(include_str!("style.css"))?;
+    let mut app = Files {
+        previews: Default::default(),
+        watch: None,
+        filtered: false,
+        highlight: 0,
+        picker,
+        save_name,
+        search: None,
+        pending: vec![],
+        conflict: None,
+        scene,
+        dir,
+        back: vec![],
+        forward: vec![],
+        items: vec![],
+        selected: BTreeSet::new(),
+        cursor: None,
+        anchor: None,
+        modifiers: KeyModifiers::default(),
+        prefs: fs::read(state().join("preferences.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default(),
+        mode: 0,
+        input: String::new(),
+        status: String::new(),
+        page: 0,
+        clip: vec![],
+        cut: false,
+        ownership: None,
+        clipboard: String::new(),
+        workers: vec![],
+        next_worker: 9000000000,
+        places: vec![],
+        wide: true,
+        columns: 5,
+        bus: None,
+        branches: vec![],
+
+        history_error: None,
+        consuming_cut: false,
+        actions: vec![],
+        listing: None,
+        listing_error: None,
+        preview: None,
+    };
+    if let Err(e) = app.read() {
+        app.status = e.to_string()
+    }
+    knave_app::run_with_options(
+        WindowOptions::new("Knave Files", [1000., 670.])
+            .min_size([680., 400.])
+            .app_id("knave-files")
+            .portal_parent(app.picker.as_ref().and_then(|picker| picker.parent.clone())),
+        app,
+    )
+}

@@ -1,0 +1,49 @@
+.root { padding: 0px; }
+.bar { background-color: var(--surface-raised); padding: 9px 12px; border-bottom: 1px solid var(--border); }
+.path { background-color: var(--surface-sunken); padding: 2px 6px; border-radius: 8px; border: 1px solid var(--border); }
+.tool, .crumb, .current, .file, .folder { background-color: transparent; border: 0px solid transparent; border-radius: 7px; }
+.tool { padding: 7px; }
+.tool:disabled { opacity: 0.35; }
+.crumb, .current { padding: 2px; font-size: 14px; }
+.crumb { color: var(--text-secondary); }
+.current { font-weight: 600; }
+.side { background-color: var(--surface-raised); padding: 8px 10px; border-right: 1px solid var(--border); }
+.section { font-size: 12px; font-weight: 600; color: var(--text-secondary); padding: 14px 10px 4px 10px; }
+.place { padding: 6px 10px; }
+.place-name, .list-name { font-size: 14px; text-align: left; }
+.heading { font-weight: 600; font-size: 18px; padding: 8px 0px; }
+.contents { padding: 16px; }
+.dialog { padding: 22px; }
+.file, .folder { padding: 8px; }
+.grid-name { text-align: center; font-size: 14px; font-weight: 400; }
+.tool:hover, .crumb:hover, .current:hover, .file:hover, .folder:hover { background-color: var(--surface-selected); }
+.file:selected, .folder:selected { background-color: var(--surface-selected); border: 1px solid var(--accent); }
+.footer { background-color: var(--surface-raised); padding: 8px 16px; }
+.muted { font-size: 13px; color: var(--text-secondary); }
+.cut { opacity: 0.55; }
+.command { background-color: transparent; border: 0px solid transparent; border-radius: 6px; padding: 5px 10px; }
+.command:hover, .command:focus { background-color: var(--surface-selected); }
+.dialog { background-color: var(--surface-raised); border: 1px solid var(--border); border-radius: 12px; }
+.columns { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.rows { padding: 8px 14px; }
+.picker { padding: 8px 16px; border-top: 1px solid var(--border); }
+.accept { background-color: var(--accent); color: var(--surface); border-radius: 7px; font-weight: 600; }
+.palette { background-color: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: 12px; padding: 8px; }
+.palette-head { padding: 2px 6px 8px 8px; border-bottom: 1px solid var(--border); }
+.query, .query:focus { background-color: transparent; border: 0px solid transparent; padding: 2px; font-size: 16px; }
+.group { padding: 6px 0px 0px 0px; font-size: 14px; color: var(--text-secondary); }
+.command:selected { background-color: var(--surface-selected); border: 0px solid transparent; }
+.keycap { font-size: 12px; text-align: right; color: var(--text-secondary); }
+.palette-foot { padding: 10px 0px 0px 0px; border-top: 1px solid var(--border); }
+.hint, .middle, .right { font-size: 14px; color: var(--text-secondary); }
+.middle { text-align: center; }
+.right { text-align: right; }
+.query, .query:focus { text-align: left; outline-width: 0px; outline-color: transparent; }
+.palette-head, .palette-foot { background-color: transparent; border-radius: 0px; }
+.highlight, .highlight:selected { background-color: var(--surface-selected); }
+.context { padding: 0px; border: 0px solid transparent; }
+.settings-group { padding: 16px; gap: 9px; background-color: var(--surface-raised); border-radius: 10px; }
+.device-row { text-align: left; padding: 10px 14px; }
+.history-current { color: var(--accent); text-align: left; font-weight: 600; padding: 12px 14px; }
+.transfer-row { padding: 4px 16px; background-color: var(--surface-raised); gap: 12px; }
+.choice-list { padding: 6px 16px; gap: 4px; }
