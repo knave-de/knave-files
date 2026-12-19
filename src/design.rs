@@ -3,15 +3,14 @@ use knave_ui::{ImageFit, ImageStyle, UiImage};
 use std::cell::RefCell;
 
 thread_local! {static ICONS:RefCell<HashMap<String,UiImage>>=RefCell::new(HashMap::new());}
-fn picture(id: u64, svg: String, px: f32) -> Element {
-    let image = ICONS.with(|cache| {
+fn picture(svg: String) -> UiImage {
+    ICONS.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache
             .entry(svg.clone())
             .or_insert_with(|| UiImage::from_svg(&svg, 128, 128).expect("valid embedded icon"))
             .clone()
-    });
-    image_element(id, image, px)
+    })
 }
 pub fn image_element(id: u64, image: UiImage, px: f32) -> Element {
     Element::new(
@@ -56,19 +55,22 @@ pub fn glyph(id: u64, key: &str, color: &str, px: f32) -> Element {
         _ => "M4 3h16v18l-8-6-8 6z",
     };
     let stroke = if key == "Actions" { 3.8 } else { 1.8 };
-    picture(
+    image_element(
         id,
-        format!(
+        picture(format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" stroke="{color}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>"#
-        ),
+        )),
         px,
     )
 }
 pub fn item(id: u64, e: &Entry, list: bool, preview: Option<UiImage>) -> Element {
+    image_element(id, image(e, preview), if list { 24. } else { 62. })
+}
+/// The entry's thumbnail when one is cached, otherwise its file-type icon.
+pub fn image(e: &Entry, preview: Option<UiImage>) -> UiImage {
     if let Some(image) = preview {
-        return image_element(id, image, if list { 24. } else { 62. });
+        return image;
     }
-    let px = if list { 24. } else { 62. };
     let ext = e
         .path
         .extension()
@@ -110,11 +112,9 @@ pub fn item(id: u64, e: &Entry, list: bool, preview: Option<UiImage>) -> Element
             r##"<path fill="#e5ebf3" d="M16 4h21l15 15v37q0 4-4 4H16q-4 0-4-4V8q0-4 4-4z"/><path fill="#b5c8de" d="M37 4v11q0 4 4 4h11z"/><path d="{mark}" stroke="{tone}" stroke-width="2.6" stroke-linecap="round" fill="none"/><path fill="{tone}" d="M12 51h40v5q0 4-4 4H16q-4 0-4-4z"/>"##
         )
     };
-    picture(
-        id,
-        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">{art}</svg>"#),
-        px,
-    )
+    picture(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">{art}</svg>"#
+    ))
 }
 impl Files {
     pub fn ink(&self) -> &'static str {

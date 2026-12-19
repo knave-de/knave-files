@@ -489,6 +489,7 @@ impl Files {
             .take(if self.mode == 0 { PAGE } else { 0 })
         {
             let label = name(&e.path);
+            let preview = self.previews.get(e.id);
             let mut el = Element::new(
                 1000 + i as u64,
                 Widget::Selectable {
@@ -506,14 +507,15 @@ impl Files {
                 ..Default::default()
             })
             .children(vec![
-                design::item(1000000000 + 2 * i as u64, e, list, self.previews.get(e.id)),
+                design::item(1000000000 + 2 * i as u64, e, list, preview.clone()),
                 text(1000000001 + 2 * i as u64, label)
                     .text_wrap(knave_ui::TextWrap::None)
                     .ellipsize(true)
                     .layout(Layout::new().width(Length::Fill))
                     .class(if list { "list-name" } else { "grid-name" }),
             ])
-            .drag_source(e.id, name(&e.path));
+            .drag_source(e.id, name(&e.path))
+            .drag_image(design::image(e, preview));
             if list {
                 let date = chrono::DateTime::from_timestamp(e.modified as i64, 0)
                     .map(|t| {
@@ -1460,6 +1462,24 @@ impl Application for Files {
                 }
                 self.dispatch(id, ctx)?
             }
+            Action::DragBegan { source, payload } => {
+                // Dragging part of a multi-selection carries the whole selection.
+                if let Some(i) = source.0.checked_sub(1000).map(|i| i as usize)
+                    && self.selected.len() > 1
+                    && self.selected.contains(&i)
+                    && let Some(e) = self.items.get(i)
+                {
+                    let image = design::image(e, self.previews.get(e.id));
+                    self.scene.set_drag_source(
+                        source,
+                        Some(
+                            DragSource::new(payload, format!("{} items", self.selected.len()))
+                                .with_image(image),
+                        ),
+                    )?;
+                    ctx.request_redraw();
+                }
+            }
             Action::Activated(ElementId(id)) => self.dispatch(id, ctx)?,
             Action::TextChanged(_, s) | Action::Cut { text: s, .. } => {
                 self.input = s;
@@ -2031,6 +2051,35 @@ mod perf {
             );
         }
         report("context menu", 20, &c, &app);
+        let mut c = Cost::default();
+        frame(
+            &mut app,
+            &mut gpu,
+            size,
+            Input::PointerMove([400., 150.]),
+            &mut c,
+        );
+        frame(
+            &mut app,
+            &mut gpu,
+            size,
+            Input::PointerDown([400., 150.]),
+            &mut c,
+        );
+        let mut c = Cost::default();
+        for i in 0..60 {
+            let p = [400. + (i % 30) as f32 * 9., 150. + i as f32 * 6.];
+            frame(&mut app, &mut gpu, size, Input::PointerMove(p), &mut c);
+        }
+        report("drag", 60, &c, &app);
+        println!("dragging: {:?}", app.scene.dragging());
+        frame(
+            &mut app,
+            &mut gpu,
+            size,
+            Input::Cancel,
+            &mut Cost::default(),
+        );
         // Resorting rebuilds the whole scene, like most state changes in Files.
         let t = Instant::now();
         let (mut read, mut build, mut layout, mut paint) = Default::default();
