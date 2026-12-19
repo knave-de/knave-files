@@ -215,7 +215,6 @@ const COMMANDS: &[(u64, &str)] = &[
     (38, "Open undo tree"),
     (51, "Trash · restore"),
     (52, "Volumes"),
-    (41, "Change sorting"),
 ];
 struct Search {
     rx: mpsc::Receiver<std::io::Result<Vec<Entry>>>,
@@ -620,7 +619,7 @@ impl Files {
                 self.place(
                     500 + i as u64,
                     &label,
-                    self.dir == *p && !matches!(self.mode, 32 | 38 | 51 | 52),
+                    self.dir == *p && !matches!(self.mode, 38 | 51 | 52),
                 )
                 .drop_target(),
             );
