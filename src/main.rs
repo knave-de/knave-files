@@ -2218,6 +2218,7 @@ fn main() -> AppResult {
         WindowOptions::new("Knave Files", [1000., 670.])
             .min_size([680., 400.])
             .app_id("knave-files")
+            .file_drag(app.picker.is_none())
             .portal_parent(app.picker.as_ref().and_then(|picker| picker.parent.clone())),
         app,
     )

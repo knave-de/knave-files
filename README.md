@@ -7,7 +7,7 @@ cargo run --locked -- ~/Downloads
 scripts/install.sh --user
 ```
 
-Use `scripts/install.sh --system` for a system installation, or `make install` (with `PREFIX` and `DESTDIR`) for packaging. Each installs the binary, the launcher, the icon and the optional FileChooser portal backend. The launcher opens folders, and a file or `file://` URI opens the folder that holds it. Installation preserves your current default file manager and portal preferences.
+Use `scripts/install.sh --system` for a system installation, or `make install` (with `PREFIX` and `DESTDIR`) for packaging. Each installs the binary, the launcher, the icon and the FileChooser portal backend; pass `--no-portal` (or `PORTAL=0` to `make install`) to skip the portal backend. The launcher opens folders, and a file or `file://` URI opens the folder that holds it. Installation preserves your current default file manager.
 
 `scripts/package-release.sh <tag>` builds the release archive with its own `install.sh`.
 
@@ -34,11 +34,9 @@ Use Settings for global defaults. Changes to view, sorting and hidden files in a
 
 ## Desktop integration
 
-Files follows the desktop Settings portal and uses OpenURI for Open With. An optional FileChooser backend runs alongside xdg-desktop-portal-knave. Once the backend descriptor is installed in the broker's portal search path, select it by adding this line under the existing `[preferred]` section of your desktop's portals.conf and starting a new session.
+Files follows the desktop Settings portal and uses OpenURI for Open With. In a Knave session, Knave Files is the default FileChooser backend: `xdg-desktop-portal-knave` routes `org.freedesktop.impl.portal.FileChooser` to `knavefiles;gtk`, so the chooser is used whenever Files is installed and falls back to GTK otherwise.
 
-```ini
-org.freedesktop.impl.portal.FileChooser=knavefiles
-```
+To opt out for your user, copy the installed `knave-portals.conf` to `~/.config/xdg-desktop-portal/knave-portals.conf` and set `org.freedesktop.impl.portal.FileChooser=gtk` (or `none`). A user `knave-portals.conf` replaces the system file, so keep the other entries from the copied file. Starting a new session applies the change. Installing with `--no-portal` also skips registering the backend, which lets the fallback handle file dialogs.
 
 The chooser handles local open, save and multi-file save requests. It supports custom accept labels, filename patterns and MIME filters using the desktop globs2 database. MIME matching is based on filenames. Apps can request checkboxes and dropdown menus and receive the selected values. On X11, dialogs use the caller’s transient and modal hints. On Wayland, parent attachment requires xdg-foreign. The chooser opens independently when the compositor lacks that protocol.
 
