@@ -108,6 +108,28 @@ impl Properties {
         })
     }
 
+    /// Describe a trashed item by where it came from rather than where the Trash keeps it.
+    pub fn trashed(&mut self, original: &Path, deleted: u64) {
+        self.title = name(original);
+        for (label, value) in &mut self.rows {
+            match *label {
+                "Name" => *value = name(original),
+                "Location" => *value = parent(original),
+                _ => {}
+            }
+        }
+        let at = self
+            .rows
+            .iter()
+            .position(|(label, _)| *label == "Location")
+            .map_or(self.rows.len(), |i| i + 1);
+        self.rows
+            .insert(at, ("Deleted", crate::trash::date(deleted)));
+        if let Some(pending) = self.pending.as_mut().filter(|p| p.row >= at) {
+            pending.row += 1
+        }
+    }
+
     /// Takes the background size once it arrives; returns true when the view needs a redraw.
     pub fn collect(&mut self) -> bool {
         let Some(pending) = &self.pending else {

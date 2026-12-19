@@ -3,6 +3,7 @@ mod clipboard;
 mod conflict;
 mod design;
 mod desktop;
+mod devices;
 mod findbar;
 mod marquee;
 mod ops;
@@ -13,6 +14,7 @@ mod properties;
 mod search;
 mod selection;
 mod thumbnails;
+mod trash;
 mod watch;
 use knave_app::{AppContext, AppResult, Application, KeyEvent, WindowOptions};
 use knave_ui::toolkit::*;
@@ -79,14 +81,25 @@ impl Entry {
 /// modification time so a later change on disk can be told apart from our own refresh.
 fn list(dir: &Path) -> std::io::Result<Listing> {
     let stamp = fs::metadata(dir).and_then(|m| m.modified()).ok();
-    let entries = fs::read_dir(dir)?
+    let mut entries = fs::read_dir(dir)?
         .map(|e| e.map(|e| Entry::new(e.path())))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Listing { stamp, entries })
+    let trashed = if trash::is_files(dir) {
+        trash::annotate(&mut entries)
+    } else {
+        HashMap::new()
+    };
+    Ok(Listing {
+        stamp,
+        entries,
+        trashed,
+    })
 }
 struct Listing {
     stamp: Option<std::time::SystemTime>,
     entries: Vec<Entry>,
+    /// What the Trash knows about each entry, when this is the Trash folder.
+    trashed: HashMap<PathBuf, desktop::Trashed>,
 }
 /// A folder being read on a background thread.
 struct Scan {
@@ -129,6 +142,9 @@ fn context(id: u64, commands: &[u64], child: Element, height: f32) -> Element {
                 .map(|(key, label)| MenuItem::option(*key, *label))
         })
         .collect();
+    context_menu(id, items, child, height)
+}
+fn context_menu(id: u64, items: Vec<MenuItem>, child: Element, height: f32) -> Element {
     Element::new(
         id,
         Widget::ContextMenu {
@@ -206,8 +222,7 @@ const COMMANDS: &[(u64, &str)] = &[
     (36, "Create link"),
     (37, "Open with…"),
     (38, "Open undo tree"),
-    (51, "Trash · restore"),
-    (52, "Volumes"),
+    (51, "Open Trash"),
     (41, "Change sorting"),
 ];
 struct Search {
@@ -290,9 +305,8 @@ struct Files {
 
     history_error: Option<String>,
     consuming_cut: bool,
-    actions: Vec<desktop::Place>,
-    listing: Option<mpsc::Receiver<std::io::Result<Vec<desktop::Place>>>>,
-    listing_error: Option<String>,
+    devices: devices::Devices,
+    trash: trash::State,
     preview: Option<preview::Preview>,
     properties: Option<properties::Properties>,
 }
@@ -470,6 +484,11 @@ impl Files {
         self.page = 0;
     }
     fn open(&mut self, p: PathBuf, history: bool) -> AppResult {
+        // Trashed items are only restored or deleted, never opened in place.
+        let trash = desktop::trash_files();
+        if p != trash && p.starts_with(&trash) {
+            return Err("Restore this item from the Trash to open it".into());
+        }
         if !p.is_dir() {
             if self.picker.is_some() {
                 return Err("Select the file and confirm".into());
@@ -549,6 +568,7 @@ impl Files {
         if self.waker.is_none() {
             self.waker = ctx.wake_handle()
         }
+        self.devices.start(ctx.wake_handle());
         if self.watch.as_ref().is_none_or(|w| w.path != self.dir)
             && let Some(wake) = ctx.wake_handle()
         {
@@ -558,12 +578,20 @@ impl Files {
         self.columns = ((ctx.inner_size()[0] - if self.wide { 222. } else { 30. }) / 126.)
             .floor()
             .clamp(2., 14.) as usize;
+        let trash = self.in_trash();
+        if !trash {
+            self.trash.confirm = None
+        }
         ctx.set_title(format!(
             "{} | {}",
             self.picker
                 .as_ref()
                 .map_or("Knave Files", |p| p.title.as_str()),
-            self.dir.display()
+            if trash {
+                "Trash".to_owned()
+            } else {
+                self.dir.display().to_string()
+            }
         ));
         if self.editing_path && !self.path_fresh && self.scene.focus() != Some(ElementId(109)) {
             // The input lost focus since the last frame: give the crumbs back.
@@ -574,22 +602,18 @@ impl Files {
         self.places = vec![home(), home().join("Downloads"), "/".into()];
         self.places
             .extend(self.prefs.pins.iter().chain(&self.prefs.marks).cloned());
-        if let Ok(m) = fs::read_to_string("/proc/self/mounts") {
-            for line in m.lines() {
-                if let Some(p) = line.split_whitespace().nth(1).filter(|p| {
-                    p.starts_with("/run/media/")
-                        || p.starts_with("/mnt/")
-                        || p.starts_with("/media/")
-                }) {
-                    self.places.push(p.replace("\\040", " ").into())
-                }
-            }
-        }
+        // Mounted devices are places too, listed in the Devices section.
+        let saved_end = self.places.len();
+        self.places
+            .extend(self.devices.mounts().map(Path::to_path_buf));
         let mut side = vec![text(5, "Places").class("section")];
-        for (i, p) in self.places.iter().take(500).enumerate() {
+        for (i, p) in self.places.iter().take(saved_end.min(500)).enumerate() {
             if i == 2 {
                 if self.picker.is_none() {
-                    side.push(self.place(51, "Trash", self.mode == 51).drop_target())
+                    side.push(
+                        self.place(51, "Trash", trash && !matches!(self.mode, 32 | 38))
+                            .drop_target(),
+                    )
                 }
                 side.push(text(126, "Devices").class("section"));
             }
@@ -605,12 +629,12 @@ impl Files {
                 self.place(
                     500 + i as u64,
                     &label,
-                    self.dir == *p && !matches!(self.mode, 32 | 38 | 51 | 52),
+                    self.dir == *p && !matches!(self.mode, 32 | 38),
                 )
                 .drop_target(),
             );
-            if i == 2 && self.picker.is_none() {
-                side.push(self.place(52, "Volumes", self.mode == 52))
+            if i == 2 {
+                side.extend(self.device_rows(saved_end))
             }
         }
         if self.picker.is_none() {
@@ -636,8 +660,15 @@ impl Files {
             )
         }
         if self.mode == 0 {
+            // Trashed files keep the previews made at their original location.
+            let trashed = self.listings.get(&self.dir).map(|l| &l.trashed);
             self.previews.load(
                 self.items.chunks(PAGE).nth(self.page).unwrap_or_default(),
+                |e| {
+                    trashed
+                        .and_then(|t| t.get(&e.path))
+                        .map(|t| t.original.clone())
+                },
                 ctx.wake_handle(),
             );
         }
@@ -651,10 +682,14 @@ impl Files {
                         text(131, "Name")
                             .class("muted")
                             .layout(Layout::new().width(Length::Fill)),
-                        text(132, "Size")
+                        text(132, if trash { "Original location" } else { "Size" })
                             .class("muted")
-                            .layout(Layout::new().width(Length::Px(96.))),
-                        text(133, "Modified")
+                            .layout(Layout::new().width(Length::Px(if trash {
+                                230.
+                            } else {
+                                96.
+                            }))),
+                        text(133, if trash { "Deleted" } else { "Modified" })
                             .class("muted")
                             .layout(Layout::new().width(Length::Px(165.))),
                     ],
@@ -669,7 +704,7 @@ impl Files {
             .skip(self.page * PAGE)
             .take(if self.mode == 0 { PAGE } else { 0 })
         {
-            let label = name(&e.path);
+            let label = self.display_name(e);
             let preview = self.previews.get(e.id);
             let mut el = Element::new(
                 1000 + i as u64,
@@ -705,17 +740,18 @@ impl Files {
                             .to_string()
                     })
                     .unwrap_or_default();
+                // The Trash shows where an item came from instead of its size.
+                let (first, date, first_width) = match self.trash_cells(e) {
+                    Some((location, deleted)) => (location, deleted, 230.),
+                    None if e.folder => ("—".to_owned(), date, 96.),
+                    None => (size(e.size), date, 96.),
+                };
                 el.children.push(
-                    text(
-                        2000000000 + 2 * i as u64,
-                        if e.folder {
-                            "—".to_owned()
-                        } else {
-                            size(e.size)
-                        },
-                    )
-                    .class("muted")
-                    .layout(Layout::new().width(Length::Px(96.))),
+                    text(2000000000 + 2 * i as u64, first)
+                        .class("muted")
+                        .text_wrap(knave_ui::TextWrap::None)
+                        .ellipsize(true)
+                        .layout(Layout::new().width(Length::Px(first_width))),
                 );
                 el.children.push(
                     text(2000000001 + 2 * i as u64, date)
@@ -723,8 +759,11 @@ impl Files {
                         .layout(Layout::new().width(Length::Px(165.))),
                 );
             }
-            el = el.tooltip(name(&e.path));
-            if e.folder {
+            el = el.tooltip(
+                self.trash_info(&e.path)
+                    .map_or_else(|| name(&e.path), |t| t.original.display().to_string()),
+            );
+            if e.folder && !trash {
                 el = el.drop_target()
             }
             if self.cut && self.clip.contains(&e.path) {
@@ -732,17 +771,18 @@ impl Files {
             }
             if self.picker.is_none() {
                 let ids = [35, 39, 37, 17, 20, 21, 34, 27, 18, 23, 24];
-                el = context(
-                    60000 + (i % PAGE) as u64,
-                    &ids,
-                    el,
-                    if list { 40. } else { 108. },
-                );
+                let owner = 60000 + (i % PAGE) as u64;
+                let height = if list { 40. } else { 108. };
+                el = if trash {
+                    context_menu(owner, trash::item_menu(), el, height)
+                } else {
+                    context(owner, &ids, el, height)
+                };
             }
             entries.push(el)
         }
         if self.items.is_empty() {
-            entries.push(text(8, "No items to display"))
+            entries.push(text(8, self.empty_text()))
         }
         let flow = if list {
             Flow::Column
@@ -755,8 +795,6 @@ impl Files {
         if self.mode != 0 {
             let prompt = match self.mode {
                 53 => "A file with this name exists. Replace it?",
-                51 => "Trash",
-                52 => "Volumes",
                 15 => "New folder",
                 16 => "New file",
                 17 => "Rename",
@@ -770,30 +808,6 @@ impl Files {
             if self.mode == 53 {
                 fields.push(text(77, &self.save_name));
                 fields.push(btn(98, "Replace"))
-            } else if matches!(self.mode, 51 | 52) {
-                if self.actions.is_empty() {
-                    fields.push(text(
-                        76,
-                        if self.listing.is_some() {
-                            "Loading…"
-                        } else if let Some(e) = &self.listing_error {
-                            e
-                        } else if self.mode == 51 {
-                            "Trash is empty"
-                        } else {
-                            "No volumes found"
-                        },
-                    ))
-                }
-                for (i, action) in self.actions.iter().take(500).enumerate() {
-                    fields.push(
-                        btn(4000000000 + i as u64, &action.label)
-                            .class("device-row")
-                            .ellipsize(true)
-                            .tooltip(action.label.clone())
-                            .layout(Layout::new().width(Length::Fill)),
-                    )
-                }
             } else if self.mode == 48 {
                 if let Some(c) = &self.conflict {
                     fields.push(text(149, c.path.display().to_string()));
@@ -874,7 +888,7 @@ impl Files {
                 );
                 fields.push(btn(73, "Confirm"))
             }
-            let page = matches!(self.mode, 32 | 38 | 51 | 52);
+            let page = matches!(self.mode, 32 | 38);
             fields.push(btn(74, if page { "Back to files" } else { "Cancel" }));
             content = panel(75, Flow::Column, fields)
                 .class(if page { "settings-group" } else { "dialog" })
@@ -887,7 +901,11 @@ impl Files {
         }
         let mut viewport = scroll(80, content);
         if self.mode == 0 && self.picker.is_none() {
-            let mut container = context(59999, &[15, 16, 22, 19, 29, 32], viewport, 0.);
+            let mut container = if trash {
+                context_menu(59999, trash::background_menu(), viewport, 0.)
+            } else {
+                context(59999, &[15, 16, 22, 19, 29, 32], viewport, 0.)
+            };
             container.layout.height = Length::Fill;
             viewport = container;
         }
@@ -895,7 +913,7 @@ impl Files {
             viewport = viewport.layout(Layout {
                 width: Length::Fill,
                 height: Length::Fill,
-                align: if matches!(self.mode, 32 | 38 | 51 | 52) {
+                align: if matches!(self.mode, 32 | 38) {
                     Align::Start
                 } else {
                     Align::Center
@@ -903,6 +921,9 @@ impl Files {
                 padding: 24.,
                 ..Default::default()
             })
+        }
+        if self.mode == 0 && trash {
+            viewport = self.with_trash_bar(viewport);
         }
         if self.mode == 0 {
             viewport = self.with_find_bar(viewport)?;
@@ -965,7 +986,7 @@ impl Files {
                 })
                 .class("root"),
         )?;
-        if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 51 | 52 | 53) {
+        if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 53) {
             self.scene.set_focus(Some(ElementId(71)))?
         } else if self.editing_path && self.path_fresh {
             self.scene.set_focus(Some(ElementId(109)))?;
@@ -1088,6 +1109,9 @@ impl Files {
             self.bar_command(id, ctx);
             return Ok(());
         }
+        if devices::is_mount_row(id) {
+            return self.mount_device(id, ctx);
+        }
         self.status.clear();
         if self.picker.is_some() {
             match id {
@@ -1139,6 +1163,9 @@ impl Files {
             self.mode = 0;
             return self.command(chosen, ctx);
         }
+        if let Some(result) = self.trash_command(id, ctx) {
+            return result;
+        }
         if id == 42 {
             self.highlight = 0
         }
@@ -1156,10 +1183,6 @@ impl Files {
             self.conflict = None;
             self.consuming_cut = false
         }
-        if !matches!(id, 4000000000..=4000000499) {
-            self.actions.clear();
-        }
-        self.listing = None;
         self.mode = 0;
         self.editing_path = false;
         self.input.clear();
@@ -1336,38 +1359,7 @@ impl Files {
             }
             37 => desktop::open_with(&mut self.bus, &one)?,
             38 => self.mode = 38,
-            51 | 52 => {
-                let (tx, rx) = mpsc::channel();
-                self.listing = Some(rx);
-                self.listing_error = None;
-                let wake = ctx.wake_handle();
-                std::thread::spawn(move || {
-                    let result = if id == 51 {
-                        desktop::trash()
-                    } else {
-                        desktop::volumes()
-                    };
-                    if tx.send(result).is_ok()
-                        && let Some(w) = wake
-                    {
-                        w.wake();
-                    }
-                });
-                self.mode = id
-            }
-            4000000000..=4000000499
-                if !self.actions.is_empty() && (id - 4000000000) < self.actions.len() as u64 =>
-            {
-                let item = self.actions[(id - 4000000000) as usize].clone();
-                self.actions.clear();
-                if let Some((path, uri)) = item.restore {
-                    self.run(Job::Run(vec![Op::Restore(path, uri)]), ctx)?
-                } else if let Some(path) = item.open {
-                    self.open(path, true)?
-                } else {
-                    self.run(Job::Desktop(item), ctx)?
-                }
-            }
+            51 => self.open_trash()?,
             300..=320 => self.run(Job::Branch(self.branches[(id - 300) as usize]), ctx)?,
             33 => self.selected = (0..self.items.len()).collect(),
             35 => {
@@ -1471,7 +1463,7 @@ impl Files {
 }
 impl Application for Files {
     fn drag_uris(&mut self, source: ElementId) -> Option<(Vec<u8>, u8)> {
-        if self.picker.is_some() {
+        if self.picker.is_some() || self.in_trash() {
             return None;
         }
         let i = source.0.checked_sub(1000)? as usize;
@@ -1527,7 +1519,9 @@ impl Application for Files {
                     && point[1] < r.y + r.height
             })
         };
-        if hit(51) || hit(57) {
+        // Dropping on the Trash view trashes, like dropping on the sidebar's row.
+        let on_place = (0..self.places.len().min(500)).any(|i| hit(500 + i as u64));
+        if hit(51) || hit(57) || (self.in_trash() && !on_place) {
             if hit(57) {
                 for path in paths {
                     if !self.prefs.pins.contains(&path) {
@@ -1662,6 +1656,16 @@ impl Application for Files {
                     self.render(ctx)?;
                 }
             }
+            Action::Selected(ElementId(owner), devices::UNMOUNT)
+                if devices::menu_owner(owner).is_some() =>
+            {
+                if let Some(k) = devices::menu_owner(owner)
+                    && let Err(e) = self.unmount_device(k, ctx)
+                {
+                    self.status = e.to_string()
+                }
+                self.render(ctx)?
+            }
             Action::Selected(ElementId(owner @ 59999..=60239), id) => {
                 if owner != 59999 {
                     let i = self.page * PAGE + (owner - 60000) as usize;
@@ -1742,16 +1746,8 @@ impl Application for Files {
         {
             self.render(ctx)?
         }
-
-        if let Some(result) = self.listing.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.listing = None;
-            if matches!(self.mode, 51 | 52) {
-                match result {
-                    Ok(items) => self.actions = items,
-                    Err(e) => self.listing_error = Some(e.to_string()),
-                }
-                self.render(ctx)?;
-            }
+        if self.devices_wake(ctx) {
+            self.render(ctx)?
         }
         if self.previews.collect() && self.mode == 0 {
             self.render(ctx)?
@@ -1867,7 +1863,7 @@ impl Application for Files {
         Ok(())
     }
     fn file_dropped(&mut self, p: PathBuf, ctx: &mut AppContext) -> AppResult {
-        if self.picker.is_some() {
+        if self.picker.is_some() || self.in_trash() {
             return Ok(());
         }
         if let Some(n) = p.file_name() {
@@ -2104,9 +2100,8 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
 
         history_error: None,
         consuming_cut: false,
-        actions: vec![],
-        listing: None,
-        listing_error: None,
+        devices: Default::default(),
+        trash: Default::default(),
         preview: None,
         properties: None,
     };

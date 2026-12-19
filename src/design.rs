@@ -47,7 +47,7 @@ pub fn glyph(id: u64, key: &str, color: &str, px: f32) -> Element {
         "Downloads" => "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
         "Trash" => "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7",
         "File system" => "M3 14l3-10h12l3 10v5H3zM3 14h18M16 16.5h1",
-        "Volumes" => "M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4",
+        "Drive" => "M3 14h18v5H3zM5 14l2-8h10l2 8M17 16.5h.01",
         "Undo tree" => "M4 5v6h6M4 11a8 8 0 1 1 2 7M12 8v5l3 2",
         "Settings" => {
             "M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4h4v4H9zM14 10h4v4h-4zM6 16h4v4H6z"
@@ -140,7 +140,8 @@ impl Files {
         button.enabled = match id {
             10 => !self.back.is_empty(),
             11 => !self.forward.is_empty(),
-            12 => self.dir.parent().is_some(),
+            12 => self.dir.parent().is_some() && !self.in_trash(),
+            15 => !self.in_trash(),
             _ => true,
         };
         button
@@ -191,9 +192,17 @@ impl Files {
                 .sum();
             w * if bold { 1.08 } else { 1. } + 22.
         };
-        let ancestors: Vec<&Path> = self.dir.ancestors().collect();
+        // The Trash is one crumb, not the path of its folder.
+        let trash = self.in_trash();
+        let ancestors: Vec<&Path> = if trash {
+            vec![self.dir.as_path()]
+        } else {
+            self.dir.ancestors().collect()
+        };
         let label = |p: &Path| {
-            if p == home() {
+            if trash {
+                "Trash".to_owned()
+            } else if p == home() {
                 "Home".to_owned()
             } else {
                 name(p)
@@ -310,6 +319,9 @@ impl Files {
     }
     pub fn place(&self, id: u64, label: &str, active: bool) -> Element {
         let icon = if id > 502 { "Bookmark" } else { label };
+        self.place_icon(id, label, icon, active)
+    }
+    pub fn place_icon(&self, id: u64, label: &str, icon: &str, active: bool) -> Element {
         Element::new(
             id,
             Widget::Selectable {

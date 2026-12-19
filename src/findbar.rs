@@ -219,6 +219,10 @@ impl Files {
 
     /// Enter in the input: run the recursive search.
     pub fn bar_submit(&mut self, text: String, ctx: &AppContext) {
+        if self.in_trash() {
+            self.status = "Search is not available in the Trash".into();
+            return;
+        }
         let Some(bar) = &mut self.bar else { return };
         bar.text = text;
         if bar.kind == Kind::Filter {
@@ -229,6 +233,9 @@ impl Files {
     }
 
     pub fn start_search(&mut self, ctx: &AppContext) {
+        if self.in_trash() {
+            return;
+        }
         let Some(bar) = &mut self.bar else { return };
         let query = bar.text.clone();
         let contents = bar.kind == Kind::Contents;

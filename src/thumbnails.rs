@@ -220,12 +220,14 @@ fn find(roots: &[PathBuf], uris: &[String]) -> Option<(PathBuf, String)> {
     None
 }
 
-fn cached(path: &Path) -> Option<UiImage> {
+/// The preview cached for `named`, checked against the file at `path`. A trashed file
+/// keeps the preview made when it still lived at its original location.
+fn cached(path: &Path, named: &Path) -> Option<UiImage> {
     let source = path.symlink_metadata().ok()?;
     if !source.is_file() {
         return None;
     }
-    let (file, uri) = find(&cache_roots(), &uri_variants(path))?;
+    let (file, uri) = find(&cache_roots(), &uri_variants(named))?;
     let meta = file.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
         return None;
@@ -290,7 +292,13 @@ pub struct Previews {
     rx: Option<mpsc::Receiver<(u64, UiImage)>>,
 }
 impl Previews {
-    pub fn load(&mut self, entries: &[super::Entry], wake: Option<knave_app::WakeHandle>) {
+    /// Look up previews for `entries`, each under the path `original` gives for it, if any.
+    pub fn load(
+        &mut self,
+        entries: &[super::Entry],
+        original: impl Fn(&super::Entry) -> Option<PathBuf>,
+        wake: Option<knave_app::WakeHandle>,
+    ) {
         if self.key.len() == entries.len() && self.key.iter().zip(entries).all(|(k, e)| *k == e.id)
         {
             return;
@@ -307,15 +315,21 @@ impl Previews {
         let files: Vec<_> = entries
             .iter()
             .filter(|e| !e.folder && !self.images.contains_key(&e.id))
-            .map(|e| (e.id, e.path.clone()))
+            .map(|e| {
+                (
+                    e.id,
+                    e.path.clone(),
+                    original(e).unwrap_or_else(|| e.path.clone()),
+                )
+            })
             .collect();
         if files.is_empty() {
             return;
         }
         std::thread::spawn(move || {
             let mut changed = false;
-            for (id, path) in files {
-                if let Some(image) = cached(&path) {
+            for (id, path, named) in files {
+                if let Some(image) = cached(&path, &named) {
                     if tx.send((id, image)).is_err() {
                         return;
                     }

@@ -22,6 +22,9 @@ impl Files {
         self.cursor = Some(i);
     }
     pub fn drop_items(&mut self, payload: u64, target: u64, ctx: &AppContext) -> AppResult {
+        if self.in_trash() {
+            return Err("Restore items to move them out of the Trash".into());
+        }
         let Some(i) = self.items.iter().position(|e| e.id == payload) else {
             return Ok(());
         };
