@@ -1,0 +1,12 @@
+name: Rust CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: knave-de/.github/.github/workflows/app-ci.yml@master

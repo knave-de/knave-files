@@ -1,0 +1,17 @@
+name: Nightly Release
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    uses: knave-de/.github/.github/workflows/app-nightly.yml@master
