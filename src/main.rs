@@ -13,6 +13,7 @@ mod properties;
 mod search;
 mod selection;
 mod thumbnails;
+mod undo;
 mod watch;
 use knave_app::{AppContext, AppResult, Application, KeyEvent, WindowOptions};
 use knave_ui::toolkit::*;
@@ -205,7 +206,7 @@ const COMMANDS: &[(u64, &str)] = &[
     (39, "Quick preview   Space"),
     (36, "Create link"),
     (37, "Open with…"),
-    (38, "Open undo tree"),
+    (38, "Undo history   Ctrl+Shift+Z"),
     (51, "Trash · restore"),
     (52, "Volumes"),
     (41, "Change sorting"),
@@ -286,8 +287,6 @@ struct Files {
     wide: bool,
     columns: usize,
     bus: Option<zbus::blocking::Connection>,
-    branches: Vec<u64>,
-
     history_error: Option<String>,
     consuming_cut: bool,
     actions: Vec<desktop::Place>,
@@ -295,6 +294,7 @@ struct Files {
     listing_error: Option<String>,
     preview: Option<preview::Preview>,
     properties: Option<properties::Properties>,
+    undo: Option<undo::Popup>,
 }
 impl Files {
     fn prefs(&self) -> (bool, bool, usize) {
@@ -605,7 +605,7 @@ impl Files {
                 self.place(
                     500 + i as u64,
                     &label,
-                    self.dir == *p && !matches!(self.mode, 32 | 38 | 51 | 52),
+                    self.dir == *p && !matches!(self.mode, 32 | 51 | 52),
                 )
                 .drop_target(),
             );
@@ -762,7 +762,6 @@ impl Files {
                 17 => "Rename",
                 24 => "Permanently delete selection? Type DELETE",
                 48 => "Destination already exists",
-                38 => "Undo tree · choose a state",
                 42 => "Commands",
                 _ => "Settings",
             };
@@ -813,36 +812,6 @@ impl Files {
                     }
                 }
                 fields.extend([btn(49, "Keep both"), btn(50, "Skip this item")]);
-            } else if self.mode == 38 {
-                self.branches.clear();
-                if let Some(error) = &self.history_error {
-                    fields.push(text(
-                        76,
-                        format!("{error}\nResolve the conflict, then choose a state to retry."),
-                    ));
-                }
-                match ops::branches(&state()) {
-                    Ok(rows) => {
-                        if rows.is_empty() {
-                            fields.push(text(77, "No file operations yet"))
-                        }
-                        for (i, (id, label, enabled, current)) in rows.into_iter().enumerate() {
-                            self.branches.push(id);
-                            let mut b = if current && !enabled {
-                                text(300 + i as u64, &label).class("history-current")
-                            } else {
-                                btn(300 + i as u64, &label).class("device-row")
-                            }
-                            .ellipsize(true)
-                            .tooltip(label)
-                            .layout(Layout::new().width(Length::Fill));
-                            b.enabled = enabled || current;
-                            fields.push(b)
-                        }
-                    }
-                    Err(e) => fields.push(text(77, e.to_string())),
-                }
-                fields.push(btn(25, "Undo current operation"));
             } else if self.mode == 32 {
                 let d = self.prefs.defaults;
                 fields.extend([
@@ -874,7 +843,7 @@ impl Files {
                 );
                 fields.push(btn(73, "Confirm"))
             }
-            let page = matches!(self.mode, 32 | 38 | 51 | 52);
+            let page = matches!(self.mode, 32 | 51 | 52);
             fields.push(btn(74, if page { "Back to files" } else { "Cancel" }));
             content = panel(75, Flow::Column, fields)
                 .class(if page { "settings-group" } else { "dialog" })
@@ -895,7 +864,7 @@ impl Files {
             viewport = viewport.layout(Layout {
                 width: Length::Fill,
                 height: Length::Fill,
-                align: if matches!(self.mode, 32 | 38 | 51 | 52) {
+                align: if matches!(self.mode, 32 | 51 | 52) {
                     Align::Start
                 } else {
                     Align::Center
@@ -955,17 +924,18 @@ impl Files {
             root.push(self.picker_bar(request)?)
         }
         root.push(panel(85, Flow::Row, footer).class("footer"));
-        self.scene.replace(
-            panel(1, Flow::Column, root)
-                .layout(Layout {
-                    height: Length::Fill,
-                    width: Length::Fill,
-                    gap: 0.,
-                    ..Default::default()
-                })
-                .class("root"),
-        )?;
-        if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 51 | 52 | 53) {
+        let main = panel(1, Flow::Column, root)
+            .layout(Layout {
+                height: Length::Fill,
+                width: Length::Fill,
+                gap: 0.,
+                ..Default::default()
+            })
+            .class("root");
+        self.scene.replace(self.with_undo(main, ctx))?;
+        if self.undo.is_some() {
+            self.scene.set_focus(None)?
+        } else if !matches!(self.mode, 0 | 18 | 32 | 48 | 51 | 52 | 53) {
             self.scene.set_focus(Some(ElementId(71)))?
         } else if self.editing_path && self.path_fresh {
             self.scene.set_focus(Some(ElementId(109)))?;
@@ -992,6 +962,10 @@ impl Files {
         Ok(())
     }
     fn run(&mut self, job: Job, ctx: &AppContext) -> AppResult {
+        self.run_in(state(), job, ctx)
+    }
+    /// Runs `job` against the history kept in `dir`.
+    fn run_in(&mut self, dir: PathBuf, job: Job, ctx: &AppContext) -> AppResult {
         let history = matches!(job, Job::Undo | Job::Redo | Job::Branch(_));
         let cut = std::mem::take(&mut self.consuming_cut).then(|| self.clipboard.clone());
         if self.workers.len() >= 3 {
@@ -1035,7 +1009,7 @@ impl Files {
         self.next_worker += 3;
         let wake = ctx.wake_handle();
         std::thread::spawn(move || {
-            let _ = tx.send(ops::work(&state(), job, &progress));
+            let _ = tx.send(ops::work(&dir, job, &progress));
             if let Some(w) = wake {
                 w.wake();
             }
@@ -1335,7 +1309,7 @@ impl Files {
                 }
             }
             37 => desktop::open_with(&mut self.bus, &one)?,
-            38 => self.mode = 38,
+            38 => self.open_undo(),
             51 | 52 => {
                 let (tx, rx) = mpsc::channel();
                 self.listing = Some(rx);
@@ -1368,7 +1342,6 @@ impl Files {
                     self.run(Job::Desktop(item), ctx)?
                 }
             }
-            300..=320 => self.run(Job::Branch(self.branches[(id - 300) as usize]), ctx)?,
             33 => self.selected = (0..self.items.len()).collect(),
             35 => {
                 if !paths.is_empty() {
@@ -1442,6 +1415,9 @@ impl Files {
                 ctx.request_redraw();
             }
             return Ok(());
+        }
+        if self.undo.is_some() {
+            return self.undo_dispatch(id, ctx);
         }
         if self.preview.take().is_some() {
             self.mode = 0;
@@ -1590,6 +1566,9 @@ impl Application for Files {
         &mut self.scene
     }
     fn pointer(&mut self, input: &Input, ctx: &mut AppContext) -> AppResult<bool> {
+        if self.undo.is_some() {
+            return Ok(false);
+        }
         self.marquee_pointer(input, ctx)
     }
     fn overlay(&mut self) -> Vec<knave_ui::DisplayCommand> {
@@ -1838,7 +1817,7 @@ impl Application for Files {
             {
                 self.history_error = Some(e.to_string());
                 if self.mode == 0 {
-                    self.mode = 38;
+                    self.open_undo();
                 }
             }
             if cut.as_ref() == Some(&self.clipboard) && self.cut {
@@ -1902,6 +1881,9 @@ impl Application for Files {
             if !e.repeat && e.key == Escape {
                 self.dispatch(74, ctx)?
             }
+            return Ok(true);
+        }
+        if self.undo.is_some() && self.undo_key(e, ctx)? {
             return Ok(true);
         }
         let shift = e.modifiers.shift;
@@ -1987,6 +1969,7 @@ impl Application for Files {
                     'c' => 20,
                     'x' => 21,
                     'v' => 22,
+                    'z' | 'Z' if shift => 38,
                     'z' => 25,
                     'y' => 26,
                     'd' if shift => 27,
@@ -2100,7 +2083,6 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         wide: true,
         columns: 5,
         bus: None,
-        branches: vec![],
 
         history_error: None,
         consuming_cut: false,
@@ -2109,6 +2091,7 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         listing_error: None,
         preview: None,
         properties: None,
+        undo: None,
     };
     if let Err(e) = app.read() {
         app.status = e.to_string()

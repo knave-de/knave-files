@@ -55,3 +55,16 @@
 .chip { background-color: transparent; color: var(--text-secondary); }
 .chip:hover { background-color: var(--surface-selected); }
 .chip-on { background-color: var(--accent); color: var(--surface); font-weight: 600; }
+.scrim, .scrim:hover, .scrim:focus { background-color: var(--surface-overlay); border: 0px solid transparent; border-radius: 0px; outline-width: 0px; outline-color: transparent; }
+.hrow { background-color: transparent; border: 0px solid transparent; border-radius: 6px; padding: 0px 8px 0px 2px; }
+.hrow:hover { background-color: var(--surface-hover); }
+.target, .target:hover { background-color: var(--warning-surface); }
+.dim { opacity: 0.5; }
+.hname, .hnow { font-size: 14px; text-align: left; }
+.hnow { font-weight: 600; color: var(--accent); }
+.when { font-size: 12px; color: var(--text-secondary); text-align: right; }
+.guide { background-color: var(--border-strong); border: 0px solid transparent; border-radius: 0px; }
+.dot { background-color: var(--surface-raised); border: 1px solid var(--text-secondary); border-radius: 5px; }
+.dot-now { background-color: var(--accent); border: 0px solid transparent; border-radius: 6px; }
+.warn { background-color: var(--warning-surface); border: 1px solid var(--warning); border-radius: 8px; padding: 10px 12px; }
+.warn-text { font-size: 14px; color: var(--text); }
