@@ -8,8 +8,9 @@ use std::{
     },
     time::Duration,
 };
-/// One watch per window. Coalesce bursts without reading directory contents
-/// from the event thread or repeatedly waking an idle window.
+/// One watch per window. It only notices that entries were added, removed or
+/// renamed; the window offers a refresh instead of reloading. Bursts are
+/// coalesced and an idle window is woken at most once per notice.
 pub struct Watch {
     pub path: PathBuf,
     changed: Arc<AtomicBool>,
@@ -35,8 +36,6 @@ impl Watch {
                     | WatchFlags::DELETE
                     | WatchFlags::MOVED_FROM
                     | WatchFlags::MOVED_TO
-                    | WatchFlags::CLOSE_WRITE
-                    | WatchFlags::ATTRIB
                     | WatchFlags::DELETE_SELF
                     | WatchFlags::MOVE_SELF,
             )

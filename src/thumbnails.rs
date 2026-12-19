@@ -285,25 +285,33 @@ fn cached(path: &Path) -> Option<UiImage> {
 
 #[derive(Default)]
 pub struct Previews {
-    key: Option<u64>,
+    key: Vec<u64>,
     images: HashMap<u64, UiImage>,
     rx: Option<mpsc::Receiver<(u64, UiImage)>>,
 }
 impl Previews {
     pub fn load(&mut self, entries: &[super::Entry], wake: Option<knave_app::WakeHandle>) {
-        let key = entries.first().map(|e| e.id);
-        if self.key == key {
+        if self.key.len() == entries.len() && self.key.iter().zip(entries).all(|(k, e)| *k == e.id)
+        {
             return;
         }
-        self.key = key;
-        self.images.clear();
+        self.key = entries.iter().map(|e| e.id).collect();
+        // Keep thumbnails still on the page; only look up the ones that are new.
+        if let Some(rx) = &self.rx {
+            self.images.extend(rx.try_iter());
+        }
+        let keep: std::collections::HashSet<u64> = self.key.iter().copied().collect();
+        self.images.retain(|id, _| keep.contains(id));
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         let files: Vec<_> = entries
             .iter()
-            .filter(|e| !e.folder)
+            .filter(|e| !e.folder && !self.images.contains_key(&e.id))
             .map(|e| (e.id, e.path.clone()))
             .collect();
+        if files.is_empty() {
+            return;
+        }
         std::thread::spawn(move || {
             let mut changed = false;
             for (id, path) in files {

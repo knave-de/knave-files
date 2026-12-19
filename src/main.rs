@@ -42,6 +42,7 @@ struct Settings {
     pins: Vec<PathBuf>,
     marks: Vec<PathBuf>,
 }
+#[derive(Clone)]
 struct Entry {
     id: u64,
     path: PathBuf,
@@ -71,6 +72,26 @@ impl Entry {
         }
     }
 }
+/// Read a folder's entries without filtering or sorting, with the folder's
+/// modification time so a later change on disk can be told apart from our own refresh.
+fn list(dir: &Path) -> std::io::Result<Listing> {
+    let stamp = fs::metadata(dir).and_then(|m| m.modified()).ok();
+    let entries = fs::read_dir(dir)?
+        .map(|e| e.map(|e| Entry::new(e.path())))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Listing { stamp, entries })
+}
+struct Listing {
+    stamp: Option<std::time::SystemTime>,
+    entries: Vec<Entry>,
+}
+/// A folder being read on a background thread.
+struct Scan {
+    dir: PathBuf,
+    rx: mpsc::Receiver<std::io::Result<Listing>>,
+}
+const CHANGED: &str = "Folder changed on disk · F5 to refresh";
+const LOADING: &str = "Loading…";
 fn name(p: &Path) -> String {
     p.file_name()
         .unwrap_or(p.as_os_str())
@@ -218,6 +239,12 @@ impl Worker {
 struct Files {
     previews: thumbnails::Previews,
     watch: Option<watch::Watch>,
+    waker: Option<knave_app::WakeHandle>,
+    /// Folders read before, shown at once when revisited while a fresh read runs.
+    listings: HashMap<PathBuf, Listing>,
+    scan: Option<Scan>,
+    /// The folder whose listing `items` currently shows.
+    shown: Option<PathBuf>,
     filtered: bool,
     highlight: usize,
     picker: Option<picker::Picker>,
@@ -273,16 +300,48 @@ impl Files {
             p.sort.or(d.sort).unwrap_or(0) % 5,
         )
     }
+    /// Show the current folder and read it again in the background. A folder
+    /// read before appears at once from the cache; nothing reloads on its own.
     fn read(&mut self) -> AppResult {
+        let dir = self.dir.clone();
+        let Some(wake) = self.waker.clone() else {
+            let listing = list(&dir)?;
+            self.listings.insert(dir, listing);
+            self.arrange(false);
+            return Ok(());
+        };
+        // Opening the folder is cheap and reports unreadable folders right away.
+        fs::read_dir(&dir)?;
+        let (tx, rx) = mpsc::channel();
+        let path = dir.clone();
+        std::thread::spawn(move || {
+            if tx.send(list(&path)).is_ok() {
+                wake.wake();
+            }
+        });
+        self.scan = Some(Scan { dir: dir.clone(), rx });
+        if self.shown.as_ref() != Some(&dir) || self.filtered {
+            self.arrange(false);
+            if !self.listings.contains_key(&dir) {
+                self.status = LOADING.into()
+            }
+        }
+        Ok(())
+    }
+    /// Filter and sort the cached listing of the current folder into `items`.
+    /// With `keep`, selection, cursor and page follow their paths.
+    fn arrange(&mut self, keep: bool) {
         let (_, hidden, sort) = self.prefs();
         let matcher = picker::Matcher::new(self.picker.as_ref());
-        let mut items = fs::read_dir(&self.dir)?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|p| hidden || !name(p).starts_with('.'))
-            .map(Entry::new)
+        let mut items = self
+            .listings
+            .get(&self.dir)
+            .map(|l| l.entries.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| hidden || !name(&e.path).starts_with('.'))
             .filter(|e| matcher.as_ref().is_none_or(|m| m.accepts(e)))
+            .cloned()
             .collect::<Vec<_>>();
         items.sort_by_cached_key(|e| (!e.folder, name(&e.path).to_lowercase()));
         match sort {
@@ -292,10 +351,85 @@ impl Files {
             4 => items.sort_by_key(|e| std::cmp::Reverse(e.size)),
             _ => {}
         }
+        self.shown = Some(self.dir.clone());
+        if !keep {
+            self.items = items;
+            self.filtered = false;
+            self.reset();
+            return;
+        }
+        let selected: BTreeSet<_> = self.paths().into_iter().collect();
+        let cursor = self.cursor.and_then(|i| self.items.get(i)).map(|e| e.path.clone());
+        // Rows are about to change under their element IDs.
+        let _ = self.scene.event(Input::Cancel);
+        self.anchor = None;
         self.items = items;
         self.filtered = false;
-        self.reset();
-        Ok(())
+        self.selected = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| selected.contains(&e.path).then_some(i))
+            .collect();
+        self.cursor = cursor.and_then(|c| self.items.iter().position(|e| e.path == c));
+        self.page = self.page.min(self.items.len().saturating_sub(1) / PAGE);
+    }
+    /// Take a finished background read. Returns whether the view changed.
+    fn finish_scan(&mut self) -> bool {
+        let Some(result) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok()) else {
+            return false;
+        };
+        let dir = self.scan.take().unwrap().dir;
+        let current = dir == self.dir;
+        let mut listing = match result {
+            Ok(listing) => listing,
+            Err(e) => {
+                if current {
+                    self.status = e.to_string()
+                }
+                return current;
+            }
+        };
+        let mut changed = true;
+        if let Some(old) = self.listings.get(&dir) {
+            let same = |a: &Entry, b: &Entry| {
+                a.path == b.path && a.size == b.size && a.modified == b.modified
+            };
+            changed = old.entries.len() != listing.entries.len()
+                || old.entries.iter().zip(&listing.entries).any(|(a, b)| !same(a, b));
+            // Unchanged files keep their IDs, so loaded thumbnails stay.
+            let ids: HashMap<&Path, &Entry> =
+                old.entries.iter().map(|e| (e.path.as_path(), e)).collect();
+            for e in &mut listing.entries {
+                if let Some(o) = ids.get(e.path.as_path()).filter(|o| same(o, e)) {
+                    e.id = o.id
+                }
+            }
+        }
+        self.listings.insert(dir.clone(), listing);
+        if self.listings.len() > 32 {
+            let stale: Vec<_> = self
+                .listings
+                .keys()
+                .filter(|k| **k != self.dir)
+                .take(self.listings.len() - 32)
+                .cloned()
+                .collect();
+            for k in stale {
+                self.listings.remove(&k);
+            }
+        }
+        if !current || self.search.is_some() || self.filtered {
+            return false;
+        }
+        let status = matches!(self.status.as_str(), LOADING | CHANGED);
+        if status {
+            self.status.clear()
+        }
+        if changed {
+            self.arrange(true)
+        }
+        changed || status
     }
     fn reset(&mut self) {
         // Rebuilt rows reuse element IDs. Never resume a gesture on a replacement row.
@@ -371,6 +505,9 @@ impl Files {
             self.scene.set_focus(Some(ElementId(71)))?;
             ctx.request_redraw();
             return Ok(());
+        }
+        if self.waker.is_none() {
+            self.waker = ctx.wake_handle()
         }
         if self.watch.as_ref().is_none_or(|w| w.path != self.dir)
             && let Some(wake) = ctx.wake_handle()
@@ -542,7 +679,7 @@ impl Files {
                         .layout(Layout::new().width(Length::Px(165.))),
                 );
             }
-            el = el.tooltip(e.path.display().to_string());
+            el = el.tooltip(name(&e.path));
             if e.folder {
                 el = el.drop_target()
             }
@@ -973,7 +1110,8 @@ impl Files {
         if id == 54 {
             self.prefs.folders.entry(self.dir.clone()).or_default().sort = Some(0);
             self.save()?;
-            return self.read();
+            self.arrange(false);
+            return Ok(());
         }
         if id == 73 {
             return self.submit(ctx);
@@ -1139,7 +1277,7 @@ impl Files {
                     _ => d.sort = Some((d.sort.unwrap_or(0) + 1) % 5),
                 }
                 self.save()?;
-                self.read()?;
+                self.arrange(false);
                 if id >= 45 {
                     self.mode = 32
                 }
@@ -1443,9 +1581,7 @@ impl Application for Files {
                 {
                     picker.current = Some(id as usize - 1);
                     self.scene.set_focus(None)?;
-                    if let Err(e) = self.read() {
-                        self.status = e.to_string()
-                    }
+                    self.arrange(false);
                     self.render(ctx)?;
                 }
             }
@@ -1524,27 +1660,23 @@ impl Application for Files {
         if self.previews.collect() && self.mode == 0 {
             self.render(ctx)?
         }
-        if self.workers.is_empty()
+        if self.finish_scan() && self.mode == 0 {
+            self.render(ctx)?
+        }
+        // A change on disk only offers a refresh; the user decides when to reload.
+        if self.watch.as_ref().is_some_and(|w| w.take())
+            && self.scan.is_none()
             && self.search.is_none()
             && !self.filtered
-            && self.mode == 0
-            && self.watch.as_ref().is_some_and(|w| w.take())
+            && self.status != LOADING
+            && fs::metadata(&self.dir).and_then(|m| m.modified()).ok()
+                != self.listings.get(&self.dir).and_then(|l| l.stamp)
         {
-            let selected = self.paths();
-            let page = self.page;
-            match self.read() {
-                Ok(()) => {
-                    self.selected = self
-                        .items
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, e)| selected.contains(&e.path).then_some(i))
-                        .collect();
-                    self.page = page.min(self.items.len().saturating_sub(1) / PAGE);
-                }
-                Err(e) => self.status = e.to_string(),
+            self.status = CHANGED.into();
+            if self.mode == 0 {
+                self.scene.set_text(ElementId(82), self.footer_label())?;
+                ctx.request_redraw();
             }
-            self.render(ctx)?;
         }
         if self
             .ownership
@@ -1787,6 +1919,10 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
     let mut app = Files {
         previews: Default::default(),
         watch: None,
+        waker: None,
+        listings: HashMap::new(),
+        scan: None,
+        shown: None,
         filtered: false,
         highlight: 0,
         picker,
