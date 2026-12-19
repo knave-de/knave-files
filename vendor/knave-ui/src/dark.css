@@ -1,0 +1,564 @@
+/* Knave dark — Ink surfaces with a calm cyan accent.
+ *
+ * Surfaces get lighter as they come closer to the user:
+ * canvas < raised (cards, lists) < control < hover.
+ * The accent is kept for focus, primary actions, checked controls and
+ * selection, so it always means "this one".
+ *
+ * The first block is the public palette shared with light.css; desktop themes
+ * and applications override these names. The second block is private to this
+ * stylesheet. */
+:root {
+	--accent: var(--primary);
+	--primary: #60CBED;
+	--secondary: #79D8C2;
+	--secondary-accent: var(--secondary);
+	--tertiary: #ACB8F4;
+	--danger: #F27E84;
+	--warning: #EDBE6A;
+	--success: #83D6A5;
+	--canvas: #0F1D24;
+	--panel-surface: #0F1D24;
+	--surface-raised: #17252C;
+	--surface: #213038;
+	--text: #E3ECEF;
+	--text-secondary: #A5B8C1;
+	--text-disabled: #84969f;
+	--border: #293c45;
+	--border-strong: #49616D;
+	--surface-hover: #334148;
+	--surface-pressed: #1d2a31;
+	--surface-selected: #1c3944;
+	--surface-menu: #17252C;
+	--surface-tooltip: #17252C;
+	--text-tooltip: #E3ECEF;
+	--surface-sunken: #0c171d;
+	--surface-input-hover: #18272e;
+	--surface-tint: #172e38;
+	--text-accent: #60CBED;
+	--accent-hover: #73d1ef;
+	--accent-pressed: #54b3d1;
+	--on-accent: #111317;
+	--control-muted: #213038;
+	--nav-surface: #17252C;
+	--surface-overlay: #000000AA;
+	--window-border-color: #007A9C;
+	--shadow-active-window: 0 0 14px #60CBED26, 0 4px 16px #00000055;
+	--edge-control: #263841;
+	--edge-panel: #354953;
+	--shadow-low: none;
+	--shadow-raised: 0 2px 8px #00000018;
+	--shadow-floating: 0 8px 24px #00000038;
+	--shadow-panel: -10px 0 28px #00000050;
+	--shell-panel-surface: #0F1D24;
+	--shell-card-surface: #1c2a32;
+	--shell-header-surface: #17252C;
+	--shadow-overview: 0 10px 30px #00000045;
+	--on-primary: #111317;
+	--primary-surface: #203943;
+	--primary-hover: #73d1ef;
+	--primary-pressed: #4fa6c2;
+	--on-secondary: #111317;
+	--secondary-surface: #233a3e;
+	--secondary-hover: #89ddc9;
+	--secondary-pressed: #63b19f;
+	--on-tertiary: #111317;
+	--tertiary-surface: #293744;
+	--tertiary-hover: #b6c1f5;
+	--tertiary-pressed: #8d97c8;
+	--on-danger: #111317;
+	--danger-surface: #313037;
+	--danger-hover: #f48d93;
+	--danger-pressed: #c6676c;
+	--on-warning: #111317;
+	--warning-surface: #313733;
+	--warning-hover: #efc67c;
+	--warning-pressed: #c29c57;
+	--on-success: #111317;
+	--success-surface: #243a3b;
+	--success-hover: #92dbb0;
+	--success-pressed: #6baf87;
+}
+
+
+/* Structure and typography. */
+canvas {
+	background-color: var(--canvas);
+}
+
+surface {
+	background-color: var(--surface);
+}
+
+modal-overlay {
+	background-color: var(--surface-overlay);
+}
+
+panel,
+scene-snapshot {
+	background-color: var(--panel-surface);
+}
+
+card,
+empty-state {
+	background-color: var(--surface-raised);
+	border: 1px solid var(--border);
+	border-radius: 3px;
+	padding: 12px;
+	gap: 8px;
+}
+
+text,
+paragraph,
+heading,
+icon,
+image,
+color-swatch,
+collection,
+toast,
+popup,
+draggable {
+	color: var(--text);
+}
+
+subtitle,
+caption,
+status {
+	color: var(--text-secondary);
+}
+
+.highlight {
+	color: var(--text-accent);
+}
+
+separator {
+	color: var(--text);
+	background-color: var(--border);
+}
+
+link {
+	color: var(--accent);
+	background-color: transparent;
+	padding: 0;
+	width: fit-content;
+}
+
+link:hover {
+	color: var(--accent-hover);
+}
+
+link:pressed {
+	color: var(--accent-pressed);
+}
+
+badge {
+	color: var(--text-accent);
+	width: fit-content;
+}
+
+/* Controls use a quiet neutral edge and shared compact geometry. */
+button,
+dropdown,
+menu,
+context-menu,
+text-input,
+combo-box,
+selectable,
+disclosure,
+pagination {
+	color: var(--text);
+	background-color: var(--surface);
+	border: 1px solid var(--edge-control);
+	border-radius: 3px;
+	text-align: center;
+}
+
+checkbox,
+mixed-checkbox,
+toggle,
+slider,
+splitter,
+popup {
+	color: var(--text);
+	background-color: var(--surface);
+}
+
+button:hover,
+dropdown:hover,
+menu:hover,
+context-menu:hover,
+selectable:hover,
+disclosure:hover,
+pagination:hover {
+	background-color: var(--surface-hover);
+}
+
+button:pressed,
+selectable:pressed,
+disclosure:pressed {
+	background-color: var(--surface-pressed);
+}
+
+button:selected,
+selectable:selected {
+	background-color: var(--surface-selected);
+}
+
+button:focus,
+link:focus,
+text-input:focus,
+dropdown:focus,
+checkbox:focus,
+toggle:focus {
+	outline-color: var(--accent);
+	outline-width: 2px;
+}
+
+menu,
+context-menu {
+	background-color: var(--surface-menu);
+}
+
+button.primary {
+	border: 1px solid transparent;
+	color: var(--on-accent);
+	background-color: var(--accent);
+}
+
+button.primary:hover {
+	background-color: var(--accent-hover);
+}
+
+button.primary:pressed {
+	background-color: var(--accent-pressed);
+}
+
+button.secondary {
+	color: var(--text);
+	background-color: var(--surface);
+}
+
+button.secondary:hover {
+	background-color: var(--surface-hover);
+}
+
+button.secondary:pressed {
+	background-color: var(--surface-pressed);
+}
+
+button.ghost {
+	color: var(--text-secondary);
+	background-color: transparent;
+	border: 1px solid transparent;
+}
+
+button.ghost:hover {
+	background-color: var(--surface-hover);
+}
+
+button.destructive {
+	border: 1px solid transparent;
+	color: var(--on-danger);
+	background-color: var(--danger);
+}
+
+button.destructive:hover {
+	background-color: var(--danger-hover);
+}
+
+button.destructive:pressed {
+	background-color: var(--danger-pressed);
+}
+
+/* Busy buttons are disabled; full-strength text keeps the faded label legible. */
+button:busy {
+	color: var(--text);
+}
+
+:disabled {
+	color: var(--text-disabled);
+}
+
+button:disabled,
+dropdown:disabled,
+menu:disabled,
+context-menu:disabled,
+text-input:disabled,
+combo-box:disabled,
+selectable:disabled,
+disclosure:disabled {
+	background-color: var(--surface);
+	border-color: transparent;
+}
+
+/* The edge marks field boundaries; keyboard focus uses a separate outline. */
+text-input,
+combo-box {
+	background-color: var(--surface-sunken);
+	border: 1px solid var(--edge-control);
+	outline-width: 0;
+}
+
+text-input:hover,
+combo-box:hover {
+	background-color: var(--surface-input-hover);
+}
+
+text-input:invalid,
+combo-box:invalid {
+	background-color: var(--danger-surface);
+}
+
+text-selection {
+	background-color: var(--surface-selected);
+}
+
+text-caret {
+	background-color: var(--accent);
+}
+
+text-placeholder {
+	color: var(--text-disabled);
+}
+
+checkbox,
+mixed-checkbox,
+toggle {
+	background-color: transparent;
+}
+
+checkbox-indicator {
+	background-color: var(--surface-sunken);
+	border: 1px solid var(--border-strong);
+	border-radius: 4px;
+}
+
+checkbox:hover checkbox-indicator,
+mixed-checkbox:hover checkbox-indicator {
+	border-color: var(--accent);
+}
+
+checkbox:checked checkbox-indicator,
+mixed-checkbox:checked checkbox-indicator,
+mixed-checkbox:indeterminate checkbox-indicator {
+	background-color: var(--accent);
+	border-color: var(--accent);
+}
+
+checkbox-mark {
+	color: var(--on-accent);
+	background-color: transparent;
+}
+
+switch-track {
+	background-color: var(--control-muted);
+	border: 1px solid var(--border-strong);
+	border-radius: 12px;
+}
+
+toggle:checked switch-track {
+	background-color: var(--accent);
+	border-color: var(--accent);
+}
+
+slider,
+splitter {
+	color: var(--accent);
+	background-color: transparent;
+}
+
+slider-track,
+progress-track {
+	background-color: var(--control-muted);
+	border-radius: 3px;
+}
+
+slider-fill,
+progress-fill {
+	background-color: var(--accent);
+	border-radius: 3px;
+}
+
+slider-thumb {
+	background-color: var(--surface-raised);
+	border: 2px solid var(--accent);
+	border-radius: 8px;
+}
+
+progress,
+spinner {
+	color: var(--accent);
+	background-color: transparent;
+}
+
+spinner-dot {
+	background-color: var(--accent);
+}
+
+scroll {
+	background-color: transparent;
+}
+
+/* Navigation items read as quiet controls; the selected item takes the
+ * accent tint and drops its elevation. Sidebar items stay flat. */
+tab,
+radio,
+segment,
+chip {
+	color: var(--text-secondary);
+	background-color: var(--nav-surface);
+}
+
+sidebar-item {
+	color: var(--text-secondary);
+	background-color: transparent;
+}
+
+tab:hover,
+sidebar-item:hover,
+radio:hover,
+segment:hover,
+chip:hover {
+	color: var(--text);
+	background-color: var(--surface-hover);
+}
+
+tab:selected,
+sidebar-item:selected,
+radio:selected,
+segment:selected,
+chip:selected {
+	color: var(--text-accent);
+	background-color: var(--surface-selected);
+}
+
+collection-item:hover,
+table-cell:hover {
+	background-color: var(--surface-hover);
+}
+
+table-header {
+	color: var(--text-secondary);
+	background-color: var(--surface);
+	border-color: var(--border);
+}
+
+scrollbar-thumb {
+	background-color: var(--border);
+	border-radius: 4px;
+}
+
+scrollbar-thumb:hover {
+	background-color: var(--border-strong);
+}
+
+/* Floating surfaces sit one step above the page. */
+menu-surface {
+	background-color: var(--surface-menu);
+	border: 1px solid var(--border-strong);
+	border-radius: 8px;
+}
+
+menu-item:hover,
+menu-item:selected {
+	background-color: var(--surface-selected);
+}
+
+menu-item:disabled {
+	color: var(--text-disabled);
+}
+
+menu-separator {
+	background-color: var(--border-strong);
+}
+
+dialog,
+command-palette {
+	background-color: var(--surface-menu);
+	border: 1px solid var(--border-strong);
+	border-radius: 8px;
+}
+
+tooltip {
+	color: var(--text-tooltip);
+	background-color: var(--surface-tooltip);
+	border-radius: 6px;
+	padding: 8px;
+}
+
+toast {
+	background-color: var(--surface-menu);
+	border: 1px solid var(--border-strong);
+	border-radius: 8px;
+}
+
+alert {
+	background-color: var(--surface-raised);
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--accent);
+	border-radius: 6px;
+	padding: 8px 12px;
+}
+
+.warning {
+	color: var(--warning);
+}
+
+.danger {
+	color: var(--danger);
+}
+
+/* Elevation: resting controls sit just above the page, hover lifts them,
+ * pressing lands them. Raised content and floating surfaces cast larger
+ * shadows. Flat, selected and disabled items cast none. */
+button,
+dropdown,
+menu,
+context-menu,
+pagination,
+tab,
+radio,
+segment,
+chip,
+slider-thumb,
+switch-thumb {
+	box-shadow: none;
+}
+
+button:hover,
+dropdown:hover,
+menu:hover,
+context-menu:hover,
+pagination:hover {
+	box-shadow: none;
+}
+
+card,
+empty-state,
+tooltip {
+	box-shadow: none;
+}
+
+popup,
+dialog,
+command-palette,
+toast,
+menu-surface {
+	box-shadow: var(--shadow-floating);
+}
+
+button.ghost,
+button.ghost:hover,
+button:pressed,
+button:selected,
+button:disabled,
+dropdown:disabled,
+menu:disabled,
+context-menu:disabled,
+pagination:disabled,
+tab:selected,
+radio:selected,
+segment:selected,
+chip:selected {
+	box-shadow: none;
+}

@@ -1251,24 +1251,25 @@ dependencies = [
  "chrono",
  "image",
  "knave-app",
+ "knave-renderer",
  "knave-ui",
  "libc",
  "percent-encoding",
  "png 0.18.1",
+ "pollster",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
  "wayland-client",
  "wayland-protocols-wlr",
+ "wgpu",
  "zbus",
 ]
 
 [[package]]
 name = "knave-renderer"
 version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9100805df6b473973c09e083882440b1575f643540eeea7da7d91d1363c10d8d"
 dependencies = [
  "bytemuck",
  "glyphon",
@@ -1280,8 +1281,6 @@ dependencies = [
 [[package]]
 name = "knave-ui"
 version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9bca577aa31210fb2edff7bbb0d3da0ab178b38fd534a8c61af6e46bff5ce31"
 dependencies = [
  "log",
  "resvg",

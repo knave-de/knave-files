@@ -35,3 +35,7 @@ debug = 1
 [profile.dev.package.knave-app]
 opt-level = 2
 debug = 1
+
+[patch.crates-io]
+knave-ui = { path = "vendor/knave-ui" }
+knave-renderer = { path = "vendor/knave-renderer" }
