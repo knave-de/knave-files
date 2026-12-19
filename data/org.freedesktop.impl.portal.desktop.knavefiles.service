@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.knavefiles
+Exec=/usr/local/bin/knave-files --portal
