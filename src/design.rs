@@ -41,7 +41,7 @@ pub fn glyph(id: u64, key: &str, color: &str, px: f32) -> Element {
         "New folder" => "M3 7V5q0-1 1-1h6l2 3h8q1 0 1 1v4M3 7v11q0 1 1 1h8M15 17h7M18.5 13.5v7",
         "List" => "M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11",
         "Grid" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
-        "Sort" => "M3 5h11M3 11h8M3 17h5M17 6v14m-4-4 4 4 4-4",
+        "View options" => "M3 5h11M3 11h8M3 17h5M17 6v14m-4-4 4 4 4-4",
         "Actions" => "M4 12h.6M11.7 12h.6M19.4 12h.6",
         "Home" => "M3 10l9-7 9 7M5 9v11h5v-6h4v6h5V9",
         "Downloads" => "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
@@ -288,7 +288,7 @@ impl Files {
         bar.extend([
             self.tool(14, "Search"),
             self.tool(15, "New folder"),
-            self.tool(41, "Sort").tooltip(SORT[sort]),
+            self.tool(41, "View options").tooltip(SORT[sort]),
             self.tool(40, if list { "Grid" } else { "List" }),
         ]);
         if self.picker.is_none() {
