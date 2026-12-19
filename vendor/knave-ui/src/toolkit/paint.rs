@@ -73,17 +73,18 @@ impl Scene {
         {
             let node = &self.nodes[self.indices[&id]];
             if let Some(label) = &node.element.tooltip {
-                let w = 280.0f32.min(self.viewport.width);
+                let max_w = 280.0f32.min(self.viewport.width);
                 let tooltip = self.auxiliary_style("tooltip");
                 let mut tooltip_style = tooltip.style.text.clone();
                 tooltip_style.wrap = TextWrap::WordOrGlyph;
                 let inset_x = tooltip.padding.horizontal();
                 let inset_y = tooltip.padding.vertical();
-                let h = (text
-                    .measure(label, &tooltip_style, (w - inset_x).max(1.0))
-                    .size[1]
-                    + inset_y)
-                    .min(self.viewport.height);
+                // Short labels get a box that fits them; long ones wrap at the limit.
+                let size = text
+                    .measure(label, &tooltip_style, (max_w - inset_x).max(1.0))
+                    .size;
+                let w = (size[0].ceil() + inset_x).min(max_w);
+                let h = (size[1] + inset_y).min(self.viewport.height);
                 let b = Rect::new(
                     node.bounds.x.clamp(0.0, (self.viewport.width - w).max(0.0)),
                     (node.bounds.y + node.bounds.height + 6.0)
