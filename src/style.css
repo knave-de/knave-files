@@ -14,10 +14,10 @@
 .heading { font-weight: 600; font-size: 18px; padding: 8px 0px; }
 .contents { padding: 16px; }
 .dialog { padding: 22px; }
-.file, .folder { padding: 8px; }
+.file, .folder { padding: 7px; border: 1px solid transparent; }
 .grid-name { text-align: center; font-size: 14px; font-weight: 400; }
 .tool:hover, .crumb:hover, .current:hover, .file:hover, .folder:hover { background-color: var(--surface-selected); }
-.file:selected, .folder:selected { background-color: var(--surface-selected); border: 1px solid var(--accent); }
+.file:selected, .folder:selected { background-color: var(--surface-selected); border-color: var(--accent); }
 .footer { background-color: var(--surface-raised); padding: 8px 16px; }
 .muted { font-size: 13px; color: var(--text-secondary); }
 .cut { opacity: 0.55; }
@@ -30,15 +30,15 @@
 .accept { background-color: var(--accent); color: var(--surface); border-radius: 7px; font-weight: 600; }
 .palette { background-color: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: 12px; padding: 8px; }
 .palette-head { padding: 2px 6px 8px 8px; border-bottom: 1px solid var(--border); }
-.query, .query:focus { background-color: transparent; border: 0px solid transparent; padding: 2px; font-size: 16px; }
+.query { background-color: transparent; border: 0px solid transparent; padding: 2px; font-size: 16px; text-align: left; }
+.query:focus { background-color: transparent; outline-width: 0px; outline-color: transparent; }
 .group { padding: 6px 0px 0px 0px; font-size: 14px; color: var(--text-secondary); }
-.command:selected { background-color: var(--surface-selected); border: 0px solid transparent; }
+.command:selected { background-color: var(--surface-selected); }
 .keycap { font-size: 12px; text-align: right; color: var(--text-secondary); }
 .palette-foot { padding: 10px 0px 0px 0px; border-top: 1px solid var(--border); }
 .hint, .middle, .right { font-size: 14px; color: var(--text-secondary); }
 .middle { text-align: center; }
 .right { text-align: right; }
-.query, .query:focus { text-align: left; outline-width: 0px; outline-color: transparent; }
 .palette-head, .palette-foot { background-color: transparent; border-radius: 0px; }
 .highlight, .highlight:selected { background-color: var(--surface-selected); }
 .context { padding: 0px; border: 0px solid transparent; }
