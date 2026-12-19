@@ -3,6 +3,7 @@ mod clipboard;
 mod conflict;
 mod design;
 mod desktop;
+mod marquee;
 mod ops;
 mod palette;
 mod picker;
@@ -240,6 +241,7 @@ struct Files {
     previews: thumbnails::Previews,
     watch: Option<watch::Watch>,
     waker: Option<knave_app::WakeHandle>,
+    marquee: Option<marquee::Marquee>,
     /// Folders read before, shown at once when revisited while a fresh read runs.
     listings: HashMap<PathBuf, Listing>,
     scan: Option<Scan>,
@@ -319,7 +321,10 @@ impl Files {
                 wake.wake();
             }
         });
-        self.scan = Some(Scan { dir: dir.clone(), rx });
+        self.scan = Some(Scan {
+            dir: dir.clone(),
+            rx,
+        });
         if self.shown.as_ref() != Some(&dir) || self.filtered {
             self.arrange(false);
             if !self.listings.contains_key(&dir) {
@@ -359,7 +364,10 @@ impl Files {
             return;
         }
         let selected: BTreeSet<_> = self.paths().into_iter().collect();
-        let cursor = self.cursor.and_then(|i| self.items.get(i)).map(|e| e.path.clone());
+        let cursor = self
+            .cursor
+            .and_then(|i| self.items.get(i))
+            .map(|e| e.path.clone());
         // Rows are about to change under their element IDs.
         let _ = self.scene.event(Input::Cancel);
         self.anchor = None;
@@ -396,7 +404,11 @@ impl Files {
                 a.path == b.path && a.size == b.size && a.modified == b.modified
             };
             changed = old.entries.len() != listing.entries.len()
-                || old.entries.iter().zip(&listing.entries).any(|(a, b)| !same(a, b));
+                || old
+                    .entries
+                    .iter()
+                    .zip(&listing.entries)
+                    .any(|(a, b)| !same(a, b));
             // Unchanged files keep their IDs, so loaded thumbnails stay.
             let ids: HashMap<&Path, &Entry> =
                 old.entries.iter().map(|e| (e.path.as_path(), e)).collect();
@@ -1533,6 +1545,12 @@ impl Application for Files {
     fn scene(&mut self) -> &mut Scene {
         &mut self.scene
     }
+    fn pointer(&mut self, input: &Input, ctx: &mut AppContext) -> AppResult<bool> {
+        self.marquee_pointer(input, ctx)
+    }
+    fn overlay(&mut self) -> Vec<knave_ui::DisplayCommand> {
+        self.marquee_overlay()
+    }
     fn ready(&mut self, _: &mut dyn TextMeasurer, ctx: &mut AppContext) -> AppResult {
         self.render(ctx)
     }
@@ -1920,6 +1938,7 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         previews: Default::default(),
         watch: None,
         waker: None,
+        marquee: None,
         listings: HashMap::new(),
         scan: None,
         shown: None,

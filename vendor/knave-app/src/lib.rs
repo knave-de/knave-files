@@ -607,6 +607,17 @@ pub trait Application {
     ) -> AppResult {
         Ok(())
     }
+    /// Pointer press, motion and release before the scene sees them, for
+    /// gestures the scene has no widget for (such as rubber-band selection).
+    /// Return `true` to consume the input.
+    fn pointer(&mut self, _input: &Input, _ctx: &mut AppContext<'_>) -> AppResult<bool> {
+        Ok(false)
+    }
+    /// Extra display commands painted above application content and below
+    /// menus, tooltips and drag previews, in logical pixels.
+    fn overlay(&mut self) -> Vec<DisplayCommand> {
+        Vec::new()
+    }
     /// Borrow the retained [`Scene`] managed by this application.
     fn scene(&mut self) -> &mut Scene;
     /// Clipboard effects are handled before delivery; cut also reports the edited value.
@@ -858,7 +869,7 @@ impl Gpu {
             .to_logical::<f32>(self.window.scale_factor());
         scene.layout([size.width, size.height], &mut self.painter);
     }
-    fn draw(&mut self, scene: &mut Scene) -> AppResult {
+    fn draw(&mut self, scene: &mut Scene, overlay: Vec<DisplayCommand>) -> AppResult {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
@@ -893,6 +904,10 @@ impl Gpu {
         let mut list = scene
             .display_list([logical.width, logical.height], &mut self.painter)
             .clone();
+        if !overlay.is_empty() {
+            let at = scene.overlay_start().min(list.commands.len());
+            list.commands.splice(at..at, overlay);
+        }
         scale_list(&mut list, scale);
         let view = frame.texture.create_view(&Default::default());
         let opaque_root = list.clear_color.alpha == u8::MAX;
@@ -1045,6 +1060,19 @@ impl<A: Application> Host<A> {
         };
         // Hit testing must see the latest layout, including resize and action mutations.
         gpu.layout(self.app.scene());
+        if matches!(
+            input,
+            Input::PointerDown(_) | Input::PointerMove(_) | Input::PointerUp(_)
+        ) && self
+            .with_context(|app, _, ctx| app.pointer(&input, ctx))?
+            .unwrap_or(false)
+        {
+            self.sync(true);
+            return Ok(true);
+        }
+        let Some(gpu) = &mut self.gpu else {
+            return Ok(false);
+        };
         let result = self.app.scene().event(input);
         if let Some(action) = result.action {
             let clipboard_result = match &action {
@@ -1155,7 +1183,8 @@ impl<A: Application> Host<A> {
             WindowEvent::RedrawRequested => {
                 self.redraw_requested = false;
                 if let Some(gpu) = &mut self.gpu {
-                    gpu.draw(self.app.scene())?;
+                    let overlay = self.app.overlay();
+                    gpu.draw(self.app.scene(), overlay)?;
                 }
                 self.sync(false);
             }
