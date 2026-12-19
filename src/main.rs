@@ -13,6 +13,7 @@ mod properties;
 mod search;
 mod selection;
 mod thumbnails;
+mod viewopts;
 mod watch;
 use knave_app::{AppContext, AppResult, Application, KeyEvent, WindowOptions};
 use knave_ui::toolkit::*;
@@ -204,7 +205,7 @@ const COMMANDS: &[(u64, &str)] = &[
     (27, "Add to / remove from sidebar"),
     (30, "Reset folder"),
     (31, "Search contents"),
-    (32, "Settings"),
+    (32, "View options"),
     (33, "Select all"),
     (34, "Copy path"),
     (35, "Open"),
@@ -301,6 +302,8 @@ struct Files {
     listing_error: Option<String>,
     preview: Option<preview::Preview>,
     properties: Option<properties::Properties>,
+    /// The view options popover is open; its scope is open in the scene.
+    view_menu: bool,
 }
 impl Files {
     fn prefs(&self) -> (bool, bool, usize) {
@@ -535,6 +538,11 @@ impl Files {
         Ok(())
     }
     fn render(&mut self, ctx: &mut AppContext) -> AppResult {
+        if self.view_menu
+            && (self.preview.is_some() || self.properties.is_some() || self.mode == 42)
+        {
+            self.close_view_options();
+        }
         if let Some(preview) = &self.preview {
             self.scene.replace(preview.view(ctx))?;
             ctx.request_redraw();
@@ -862,28 +870,6 @@ impl Files {
                     Err(e) => fields.push(text(77, e.to_string())),
                 }
                 fields.push(btn(25, "Undo current operation"));
-            } else if self.mode == 32 {
-                let d = self.prefs.defaults;
-                fields.extend([
-                    btn(
-                        45,
-                        if d.list.unwrap_or(false) {
-                            "Default view · List"
-                        } else {
-                            "Default view · Grid"
-                        },
-                    ),
-                    btn(
-                        46,
-                        if d.hidden.unwrap_or(false) {
-                            "Hidden · Show"
-                        } else {
-                            "Hidden · Hide"
-                        },
-                    ),
-                    btn(47, SORT[d.sort.unwrap_or(0) % 5]),
-                    btn(30, "Reset current folder"),
-                ])
             } else {
                 let mut edit = TextEdit::new(&self.input)?;
                 edit.select_all();
@@ -893,7 +879,7 @@ impl Files {
                 );
                 fields.push(btn(73, "Confirm"))
             }
-            let page = matches!(self.mode, 32 | 38 | 51 | 52);
+            let page = matches!(self.mode, 38 | 51 | 52);
             fields.push(btn(74, if page { "Back to files" } else { "Cancel" }));
             content = panel(75, Flow::Column, fields)
                 .class(if page { "settings-group" } else { "dialog" })
@@ -919,7 +905,7 @@ impl Files {
             viewport = viewport.layout(Layout {
                 width: Length::Fill,
                 height: Length::Fill,
-                align: if matches!(self.mode, 32 | 38 | 51 | 52) {
+                align: if matches!(self.mode, 38 | 51 | 52) {
                     Align::Start
                 } else {
                     Align::Center
@@ -979,6 +965,9 @@ impl Files {
             root.push(self.picker_bar(request)?)
         }
         root.push(panel(85, Flow::Row, footer).class("footer"));
+        if self.view_menu {
+            root.push(self.view_popover(ctx.inner_size()));
+        }
         self.scene.replace(
             panel(1, Flow::Column, root)
                 .layout(Layout {
@@ -989,7 +978,7 @@ impl Files {
                 })
                 .class("root"),
         )?;
-        if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 51 | 52 | 53) {
+        if !matches!(self.mode, 0 | 18 | 38 | 48 | 51 | 52 | 53) {
             self.scene.set_focus(Some(ElementId(71)))?
         } else if self.editing_path && self.path_fresh {
             self.scene.set_focus(Some(ElementId(109)))?;
@@ -1121,6 +1110,12 @@ impl Files {
             self.bar_command(id, ctx);
             return Ok(());
         }
+        if viewopts::opens(id) {
+            return self.open_view_options(ctx);
+        }
+        if viewopts::owns(id) {
+            return self.view_command(id);
+        }
         self.status.clear();
         if self.picker.is_some() {
             match id {
@@ -1198,7 +1193,7 @@ impl Files {
         self.input.clear();
         let paths = self.paths();
         let one = paths.first().cloned().unwrap_or_else(|| self.dir.clone());
-        let (list, hidden, sort) = self.prefs();
+        let (list, hidden, _) = self.prefs();
         match id {
             10 => {
                 if let Some(p) = self.back.pop() {
@@ -1238,7 +1233,7 @@ impl Files {
                 self.path_fresh = true;
                 self.input = self.dir.display().to_string();
             }
-            15..=17 | 24 | 32 | 42 => {
+            15..=17 | 24 | 42 => {
                 if id == 17 && paths.len() != 1 {
                     return Err("Select one item".into());
                 }
@@ -1349,23 +1344,15 @@ impl Files {
                 }
                 self.save()?
             }
-            29 | 30 | 40 | 41 | 45..=47 => {
+            29 | 30 | 40 => {
                 let p = self.prefs.folders.entry(self.dir.clone()).or_default();
-                let d = &mut self.prefs.defaults;
                 match id {
                     29 => p.hidden = Some(!hidden),
                     30 => *p = Pref::default(),
-                    40 => p.list = Some(!list),
-                    41 => p.sort = Some((sort + 1) % 5),
-                    45 => d.list = Some(!d.list.unwrap_or(false)),
-                    46 => d.hidden = Some(!d.hidden.unwrap_or(false)),
-                    _ => d.sort = Some((d.sort.unwrap_or(0) + 1) % 5),
+                    _ => p.list = Some(!list),
                 }
                 self.save()?;
                 self.arrange(false);
-                if id >= 45 {
-                    self.mode = 32
-                }
             }
             37 => desktop::open_with(&mut self.bus, &one)?,
             38 => self.mode = 38,
@@ -1726,6 +1713,11 @@ impl Application for Files {
                     ctx.request_redraw();
                 }
             }
+            Action::Toggled(ElementId(id), _) if viewopts::owns(id) => self.dispatch(id, ctx)?,
+            Action::PopupClosed(ElementId(viewopts::POPUP)) => {
+                self.view_menu = false;
+                self.render(ctx)?
+            }
             Action::Activated(ElementId(id)) => self.dispatch(id, ctx)?,
             Action::TextChanged(ElementId(findbar::INPUT), s)
             | Action::Cut {
@@ -1937,6 +1929,11 @@ impl Application for Files {
             }
             return Ok(true);
         }
+        if self.view_menu && !e.repeat && e.key == Escape {
+            self.close_view_options();
+            self.render(ctx)?;
+            return Ok(true);
+        }
         let shift = e.modifiers.shift;
         if self.mode == 42 {
             let n = self.matches().len().max(1);
@@ -2142,6 +2139,7 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         listing_error: None,
         preview: None,
         properties: None,
+        view_menu: false,
     };
     if let Err(e) = app.read() {
         app.status = e.to_string()

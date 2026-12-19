@@ -32,6 +32,7 @@
 .picker { padding: 8px 16px; border-top: 1px solid var(--border); }
 .accept { background-color: var(--accent); color: var(--surface); border-radius: 7px; font-weight: 600; }
 .palette { background-color: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: 12px; padding: 8px; }
+.view-rule { background-color: var(--border); }
 .palette-head { padding: 2px 6px 8px 8px; border-bottom: 1px solid var(--border); }
 .query { background-color: transparent; border: 0px solid transparent; padding: 2px; font-size: 16px; text-align: left; }
 .query:focus { background-color: transparent; outline-width: 0px; outline-color: transparent; }
