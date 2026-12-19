@@ -8,6 +8,7 @@ mod ops;
 mod palette;
 mod picker;
 mod preview;
+mod properties;
 mod search;
 mod selection;
 mod thumbnails;
@@ -200,6 +201,7 @@ const COMMANDS: &[(u64, &str)] = &[
     (33, "Select all"),
     (34, "Copy path"),
     (35, "Open"),
+    (39, "Quick preview   Space"),
     (36, "Create link"),
     (37, "Open with…"),
     (38, "Open undo tree"),
@@ -286,6 +288,7 @@ struct Files {
     listing: Option<mpsc::Receiver<std::io::Result<Vec<desktop::Place>>>>,
     listing_error: Option<String>,
     preview: Option<preview::Preview>,
+    properties: Option<properties::Properties>,
 }
 impl Files {
     fn prefs(&self) -> (bool, bool, usize) {
@@ -511,6 +514,11 @@ impl Files {
             ctx.request_redraw();
             return Ok(());
         }
+        if let Some(properties) = &self.properties {
+            self.scene.replace(properties.view(ctx))?;
+            ctx.request_redraw();
+            return Ok(());
+        }
         if self.mode == 42 {
             let palette = self.palette(ctx)?;
             self.scene.replace(palette)?;
@@ -699,7 +707,7 @@ impl Files {
                 el = el.class("cut")
             }
             if self.picker.is_none() {
-                let ids = [35, 37, 17, 20, 21, 34, 27, 18, 23, 24];
+                let ids = [35, 39, 37, 17, 20, 21, 34, 27, 18, 23, 24];
                 el = context(
                     60000 + (i % PAGE) as u64,
                     &ids,
@@ -723,7 +731,6 @@ impl Files {
         if self.mode != 0 {
             let prompt = match self.mode {
                 53 => "A file with this name exists. Replace it?",
-                18 => "Properties",
                 51 => "Trash",
                 52 => "Volumes",
                 14 => "Find names",
@@ -742,8 +749,6 @@ impl Files {
             if self.mode == 53 {
                 fields.push(text(77, &self.save_name));
                 fields.push(btn(98, "Replace"))
-            } else if self.mode == 18 {
-                fields.push(text(76, &self.input));
             } else if matches!(self.mode, 51 | 52) {
                 if self.actions.is_empty() {
                     fields.push(text(
@@ -1176,17 +1181,14 @@ impl Files {
                 }
             }
             18 => {
-                use std::os::unix::fs::MetadataExt;
-                let m = one.symlink_metadata()?;
-                self.mode = 18;
-                self.input = format!(
-                    "{} · {} · permissions {:o} · uid {}",
-                    one.display(),
-                    size(m.len()),
-                    m.mode() & 0o7777,
-                    m.uid()
-                )
+                let targets = if paths.is_empty() {
+                    vec![self.dir.clone()]
+                } else {
+                    paths
+                };
+                self.properties = Some(properties::Properties::start(targets, ctx)?);
             }
+            39 => self.start_preview(ctx),
             19 => {
                 Command::new(env::var_os("TERMINAL").unwrap_or_else(|| "kitty".into()))
                     .current_dir(&self.dir)
@@ -1404,6 +1406,9 @@ impl Files {
         }
         if self.preview.take().is_some() {
             self.mode = 0;
+            return self.render(ctx);
+        }
+        if self.properties.take().is_some() {
             return self.render(ctx);
         }
         if self.mode == 0
@@ -1662,7 +1667,12 @@ impl Application for Files {
     }
     fn wake(&mut self, text: &mut dyn TextMeasurer, ctx: &mut AppContext) -> AppResult {
         self.marquee_tick(text, ctx)?;
-        if self.preview.as_mut().is_some_and(preview::Preview::collect) {
+        if self.preview.as_mut().is_some_and(preview::Preview::collect)
+            || self
+                .properties
+                .as_mut()
+                .is_some_and(properties::Properties::collect)
+        {
             self.render(ctx)?
         }
 
@@ -1740,7 +1750,7 @@ impl Application for Files {
             ));
             false
         });
-        if self.mode != 42 && self.preview.is_none() {
+        if self.mode != 42 && self.preview.is_none() && self.properties.is_none() {
             for w in &self.workers {
                 let id = ElementId(w.id + 1);
                 let label = w.label();
@@ -1818,6 +1828,12 @@ impl Application for Files {
             }
             return Ok(true);
         }
+        if self.properties.is_some() {
+            if !e.repeat && e.key == Escape {
+                self.dispatch(74, ctx)?
+            }
+            return Ok(true);
+        }
         let shift = e.modifiers.shift;
         if self.mode == 42 {
             let n = self.matches().len().max(1);
@@ -1885,12 +1901,7 @@ impl Application for Files {
                     if e.repeat {
                         return Ok(true);
                     }
-                    if let Some(path) = self.paths().into_iter().next() {
-                        self.preview = Some(preview::Preview::start(path, ctx));
-                        self.mode = 60;
-                    } else {
-                        self.status = "Select a file to preview".into()
-                    }
+                    self.start_preview(ctx);
                     self.render(ctx)?;
                     return Ok(true);
                 }
@@ -1985,6 +1996,7 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         listing: None,
         listing_error: None,
         preview: None,
+        properties: None,
     };
     if let Err(e) = app.read() {
         app.status = e.to_string()

@@ -14,6 +14,17 @@ pub struct Preview {
     result: mpsc::Receiver<Content>,
     content: Option<Content>,
 }
+impl Files {
+    /// Opens Quick Preview for the first selected item, as the Space key and the menu do.
+    pub fn start_preview(&mut self, ctx: &AppContext) {
+        if let Some(path) = self.paths().into_iter().next() {
+            self.preview = Some(Preview::start(path, ctx));
+            self.mode = 60;
+        } else {
+            self.status = "Select a file to preview".into()
+        }
+    }
+}
 
 fn load(path: &Path) -> Result<Content, String> {
     let file = fs::OpenOptions::new()
