@@ -3,22 +3,26 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: ./install.sh [--user | --system]
+Usage: ./install.sh [--user | --system] [--no-portal]
 
-Installs the precompiled knave-files binary, desktop launcher, and icon.
-Defaults to --user, or --system when passed explicitly.
+Installs the precompiled knave-files binary, desktop launcher, icon and
+FileChooser portal backend. Defaults to --user, or --system when passed
+explicitly. Pass --no-portal to skip the portal backend.
 USAGE
 }
 
 mode=user
-case "${1-}" in
-    "") ;;
-    --user) mode=user ;;
-    --system) mode=system ;;
-    -h|--help) usage; exit 0 ;;
-    *) usage >&2; exit 2 ;;
-esac
-if (($# > 1)); then usage >&2; exit 2; fi
+portal=1
+while (($# > 0)); do
+    case "$1" in
+        --user) mode=user ;;
+        --system) mode=system ;;
+        --no-portal) portal=0 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
 
 bundle_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
@@ -57,17 +61,25 @@ fi
 "${privilege[@]}" install -Dm644 "$bundle_dir/data/knave-files.desktop" "$app_dir/knave-files.desktop"
 "${privilege[@]}" install -Dm644 "$bundle_dir/data/icons/knave-files.svg" "$icon_dir/knave-files.svg"
 
-# Register the optional chooser without overriding the user's portal preferences.
-share_dir=${app_dir%/applications}
-service=org.freedesktop.impl.portal.desktop.knavefiles.service
-service_file=$(mktemp)
-trap 'rm -f "$service_file"' EXIT
-python3 - "$bundle_dir/data/$service" "$bin_dir/knave-files" >"$service_file" <<'PYTHON'
+# Register the FileChooser backend. Knave routes FileChooser to knavefiles by
+# default, so installing it opts in unless --no-portal or a user portals.conf
+# overrides that.
+if ((portal)); then
+    share_dir=${app_dir%/applications}
+    service=org.freedesktop.impl.portal.desktop.knavefiles.service
+    service_file=$(mktemp)
+    trap 'rm -f "$service_file"' EXIT
+    python3 - "$bundle_dir/data/$service" "$bin_dir/knave-files" >"$service_file" <<'PYTHON'
 import pathlib, shlex, sys
 print(pathlib.Path(sys.argv[1]).read_text().replace("/usr/local/bin/knave-files", shlex.quote(sys.argv[2])), end="")
 PYTHON
-"${privilege[@]}" install -Dm644 "$service_file" "$share_dir/dbus-1/services/$service"
-"${privilege[@]}" install -Dm644 "$bundle_dir/data/knavefiles.portal" "$share_dir/xdg-desktop-portal/portals/knavefiles.portal"
+    "${privilege[@]}" install -Dm644 "$service_file" "$share_dir/dbus-1/services/$service"
+    "${privilege[@]}" install -Dm644 "$bundle_dir/data/knavefiles.portal" "$share_dir/xdg-desktop-portal/portals/knavefiles.portal"
+else
+    share_dir=${app_dir%/applications}
+    "${privilege[@]}" rm -f "$share_dir/dbus-1/services/org.freedesktop.impl.portal.desktop.knavefiles.service"
+    "${privilege[@]}" rm -f "$share_dir/xdg-desktop-portal/portals/knavefiles.portal"
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     "${privilege[@]}" update-desktop-database "$app_dir" || true
