@@ -607,7 +607,7 @@ pub trait Application {
     ) -> AppResult {
         Ok(())
     }
-    /// Pointer press, motion and release before the scene sees them, for
+    /// Pointer press, motion, release and wheel scrolling before the scene sees them, for
     /// gestures the scene has no widget for (such as rubber-band selection).
     /// Return `true` to consume the input.
     fn pointer(&mut self, _input: &Input, _ctx: &mut AppContext<'_>) -> AppResult<bool> {
@@ -1062,7 +1062,10 @@ impl<A: Application> Host<A> {
         gpu.layout(self.app.scene());
         if matches!(
             input,
-            Input::PointerDown(_) | Input::PointerMove(_) | Input::PointerUp(_)
+            Input::PointerDown(_)
+                | Input::PointerMove(_)
+                | Input::PointerUp(_)
+                | Input::Scroll { .. }
         ) && self
             .with_context(|app, _, ctx| app.pointer(&input, ctx))?
             .unwrap_or(false)

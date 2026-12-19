@@ -26,6 +26,8 @@ pub struct Marquee {
     active: bool,
     /// Keeps the auto-scroll ticker alive while the pointer is at an edge.
     ticker: Option<Arc<AtomicBool>>,
+    /// The wheel scrolled the view; reselect after the next layout.
+    scrolled: bool,
 }
 impl Marquee {
     fn rect(&self, top: f32) -> Rect {
@@ -122,6 +124,13 @@ impl Files {
         let Some(view) = self.scene.bounds(ElementId(80)) else {
             return Ok(());
         };
+        let Some(m) = &mut self.marquee else {
+            return Ok(());
+        };
+        if std::mem::take(&mut m.scrolled) {
+            self.scene.layout(ctx.inner_size(), text);
+            self.marquee_select(ctx)?;
+        }
         let Some(m) = self.marquee.as_ref().filter(|m| m.ticker.is_some()) else {
             return Ok(());
         };
@@ -179,9 +188,15 @@ impl Files {
                     },
                     active: false,
                     ticker: None,
+                    scrolled: false,
                 });
-                // The scene still sees the press, so open menus close and focus moves as usual.
-                Ok(false)
+                // The press belongs to the selection, not the scene: close menus and
+                // leave text fields, but don't let the scene capture the pointer (which
+                // would block scrolling) or focus a control (which would turn arrow keys
+                // into focus movement instead of selection).
+                self.scene.event(Input::Cancel);
+                self.scene.set_focus(None)?;
+                Ok(true)
             }
             Input::PointerMove(p) => {
                 let top = self.content_top();
@@ -210,8 +225,20 @@ impl Files {
                     self.update_selection(previous, ctx)?;
                 }
                 ctx.request_redraw();
-                // Let the scene finish its own press, such as releasing pointer capture.
-                Ok(false)
+                Ok(true)
+            }
+            Input::Scroll { .. } => {
+                let Some(m) = self.marquee.as_mut().filter(|m| m.active) else {
+                    return Ok(false);
+                };
+                // Scroll now; the selection follows once the view is laid out again.
+                m.scrolled = true;
+                self.scene.event(input.clone());
+                if let Some(wake) = ctx.wake_handle() {
+                    wake.wake();
+                }
+                ctx.request_redraw();
+                Ok(true)
             }
             _ => Ok(false),
         }
@@ -261,6 +288,101 @@ mod tests {
             let text: String = spans.iter().map(|s| s.text.as_str()).collect();
             self.measure(&text, style, width)
         }
+    }
+    /// Mirrors the window host: the app sees pointer input first, then the scene.
+    fn host(app: &mut Files, ctx: &mut AppContext, input: Input) {
+        app.scene.layout(ctx.inner_size(), &mut Metrics);
+        if !app.marquee_pointer(&input, ctx).unwrap() {
+            app.scene.event(input);
+        }
+        app.scene.layout(ctx.inner_size(), &mut Metrics);
+    }
+    fn key(app: &mut Files, ctx: &mut AppContext, key: Key, shift: bool) {
+        let modifiers = KeyModifiers {
+            shift,
+            ..Default::default()
+        };
+        let handled = app
+            .scene
+            .event(Input::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            })
+            .handled;
+        assert!(!handled, "the scene must leave {key:?} to the selection");
+        if !handled {
+            app.key_event(&knave_app::KeyEvent::new(key, true, false, modifiers), ctx)
+                .unwrap();
+        }
+    }
+    #[test]
+    fn drag_selection_works_with_shift_arrows_auto_scroll_and_the_wheel() {
+        let tmp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+        for i in 0..200 {
+            fs::write(tmp.path().join(format!("f{i:03}")), b"x").unwrap();
+        }
+        let mut app = new_files(tmp.path().canonicalize().unwrap(), None).unwrap();
+        let mut ctx = AppContext::headless([1000.0, 670.0], 1.0);
+        app.render(&mut ctx).unwrap();
+        app.scene.layout(ctx.inner_size(), &mut Metrics);
+        let first = app.scene.bounds(ElementId(1000)).unwrap();
+        let second = app.scene.bounds(ElementId(1001)).unwrap();
+        let view = app.scene.bounds(ElementId(80)).unwrap();
+        let start = [first.x - 2.0, first.y - 2.0];
+        host(&mut app, &mut ctx, Input::PointerDown(start));
+        host(
+            &mut app,
+            &mut ctx,
+            Input::PointerMove([second.x + 5.0, second.y + 5.0]),
+        );
+        host(
+            &mut app,
+            &mut ctx,
+            Input::PointerUp([second.x + 5.0, second.y + 5.0]),
+        );
+        assert_eq!(app.selected, BTreeSet::from([0, 1]));
+        // Shift+arrows extend the dragged selection from where it ended.
+        key(&mut app, &mut ctx, Key::Right, true);
+        assert_eq!(app.selected, BTreeSet::from([0, 1, 2]));
+        key(&mut app, &mut ctx, Key::Down, true);
+        assert!(app.selected.len() > 3);
+        // Holding at the bottom edge scrolls even though the press began in the view.
+        host(&mut app, &mut ctx, Input::PointerDown(start));
+        host(
+            &mut app,
+            &mut ctx,
+            Input::PointerMove([first.x + 10.0, view.y + view.height + 30.0]),
+        );
+        let top = app.content_top();
+        app.marquee.as_mut().unwrap().ticker = Some(Arc::new(AtomicBool::new(true)));
+        for _ in 0..10 {
+            app.marquee_tick(&mut Metrics, &mut ctx).unwrap();
+        }
+        assert!(app.content_top() < top, "auto-scroll moved the view");
+        app.marquee.as_mut().unwrap().ticker = None;
+        // The wheel also scrolls mid-drag, and the selection follows on the next wake.
+        let before = app.selected.len();
+        let top = app.content_top();
+        host(
+            &mut app,
+            &mut ctx,
+            Input::Scroll {
+                position: [first.x + 10.0, view.y + 50.0],
+                delta: [0.0, 300.0],
+            },
+        );
+        app.marquee_tick(&mut Metrics, &mut ctx).unwrap();
+        assert!(
+            app.content_top() < top,
+            "the wheel scrolled during the drag"
+        );
+        assert!(
+            app.selected.len() > before,
+            "{} > {before}",
+            app.selected.len()
+        );
     }
     #[test]
     fn holding_the_drag_at_the_bottom_edge_scrolls_and_extends_the_selection() {
@@ -314,7 +436,7 @@ mod tests {
         // Start in the gap left of the first item and sweep across the first two.
         let start = [first.x - 2.0, first.y - 2.0];
         let mut send = |app: &mut Files, input| app.marquee_pointer(&input, &mut ctx).unwrap();
-        assert!(!send(&mut app, Input::PointerDown(start)));
+        assert!(send(&mut app, Input::PointerDown(start)));
         assert!(send(
             &mut app,
             Input::PointerMove([second.x + 10.0, second.y + 10.0])
@@ -343,6 +465,7 @@ mod tests {
             base: BTreeSet::new(),
             active: true,
             ticker: None,
+            scrolled: false,
         };
         assert_eq!(m.rect(0.0), Rect::new(10.0, 40.0, 40.0, 50.0));
         // Scrolling the content up by 30 moves the anchored start with it.
