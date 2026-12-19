@@ -3,6 +3,57 @@ use knave_ui::{ImageFit, ImageStyle, UiImage};
 use std::cell::RefCell;
 
 thread_local! {static ICONS:RefCell<HashMap<String,UiImage>>=RefCell::new(HashMap::new());}
+thread_local! {static FOLDER:RefCell<Folder>=RefCell::new(Folder::from_accents(None, None, None));}
+
+/// Folder icon colours, all derived from the theme's accent tokens.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Folder {
+    top: String,
+    bottom: String,
+    back: String,
+    paper: String,
+    mark: String,
+}
+fn hex(c: knave_ui::Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.red, c.green, c.blue)
+}
+/// Blend `c` toward `to` by `t` (0 keeps `c`, 1 gives `to`).
+fn mix(c: knave_ui::Color, to: [u8; 3], t: f32) -> knave_ui::Color {
+    let f = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    knave_ui::Color::rgba(f(c.red, to[0]), f(c.green, to[1]), f(c.blue, to[2]), 255)
+}
+impl Folder {
+    fn from_accents(
+        accent: Option<knave_ui::Color>,
+        hover: Option<knave_ui::Color>,
+        pressed: Option<knave_ui::Color>,
+    ) -> Self {
+        // Only used before a theme is available (and in tests).
+        let accent = accent.unwrap_or(knave_ui::Color::rgba(96, 203, 237, 255));
+        let hover = hover.unwrap_or(accent);
+        let pressed = pressed.unwrap_or(accent);
+        Self {
+            top: hex(mix(hover, [255; 3], 0.15)),
+            bottom: hex(pressed),
+            back: hex(mix(pressed, [0; 3], 0.3)),
+            paper: hex(mix(accent, [255; 3], 0.8)),
+            mark: hex(mix(pressed, [0; 3], 0.5)),
+        }
+    }
+}
+/// Take the folder colours from the active theme's accent tokens.
+pub fn use_theme(scene: &Scene) {
+    let folder = Folder::from_accents(
+        scene.theme_color("--accent"),
+        scene.theme_color("--accent-hover"),
+        scene.theme_color("--accent-pressed"),
+    );
+    FOLDER.with(|f| {
+        if *f.borrow() != folder {
+            *f.borrow_mut() = folder
+        }
+    });
+}
 fn picture(svg: String) -> UiImage {
     ICONS.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -89,8 +140,15 @@ pub fn image(e: &Entry, preview: Option<UiImage>) -> UiImage {
             "Videos" => "M21 23h16v15H21zM37 28l7-4v13l-7-4",
             _ => "",
         };
+        let Folder {
+            top,
+            bottom,
+            back,
+            paper,
+            mark,
+        } = FOLDER.with(|f| f.borrow().clone());
         format!(
-            r##"<defs><linearGradient id="f" x2="0" y2="1"><stop stop-color="#91d4ff"/><stop offset="1" stop-color="#4c9ce6"/></linearGradient></defs><path fill="#397cc4" d="M3 14q0-5 5-5h15l6 5h27q5 0 5 5v30q0 5-5 5H8q-5 0-5-5z"/><rect x="7" y="17" width="50" height="26" rx="3" fill="#d6ecff"/><path fill="url(#f)" d="M2 24q0-4 4-4h19l5-3h28q4 0 4 4l-2 29q0 5-5 5H9q-5 0-5-5z"/><path d="{motif}" transform="translate(0 6)" fill="none" stroke="#256fae" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>"##
+            r##"<defs><linearGradient id="f" x2="0" y2="1"><stop stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient></defs><path fill="{back}" d="M3 14q0-5 5-5h15l6 5h27q5 0 5 5v30q0 5-5 5H8q-5 0-5-5z"/><rect x="7" y="17" width="50" height="26" rx="3" fill="{paper}"/><path fill="url(#f)" d="M2 24q0-4 4-4h19l5-3h28q4 0 4 4l-2 29q0 5-5 5H9q-5 0-5-5z"/><path d="{motif}" transform="translate(0 6)" fill="none" stroke="{mark}" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>"##
         )
     } else {
         let (tone, mark) = match ext.as_str() {
@@ -361,6 +419,21 @@ mod tests {
             let text: String = spans.iter().map(|s| s.text.as_str()).collect();
             self.measure(&text, style, width)
         }
+    }
+    #[test]
+    fn folder_icons_follow_the_theme_accent() {
+        let app = crate::new_files(crate::home(), None).unwrap();
+        let accent = app.scene.theme_color("--accent").unwrap();
+        use_theme(&app.scene);
+        let folder = FOLDER.with(|f| f.borrow().clone());
+        assert_eq!(
+            folder.bottom,
+            hex(app.scene.theme_color("--accent-pressed").unwrap())
+        );
+        assert_eq!(folder.paper, hex(mix(accent, [255; 3], 0.8)));
+        let red = Folder::from_accents(Some(knave_ui::Color::rgba(200, 0, 0, 255)), None, None);
+        assert_eq!(red.bottom, "#c80000");
+        assert_ne!(red, folder);
     }
     #[test]
     fn path_bar_has_the_same_background_as_its_edit_field() {

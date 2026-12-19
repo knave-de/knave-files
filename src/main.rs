@@ -119,16 +119,22 @@ fn state() -> PathBuf {
         .map_or_else(|| home().join(".local/state"), PathBuf::from)
         .join("knave-files")
 }
-fn context(id: u64, commands: &[u64], child: Element, height: f32) -> Element {
-    let items = commands
+/// Menu rows for command ids; `0` draws a separator between groups.
+fn menu(commands: &[u64]) -> Vec<MenuItem> {
+    commands
         .iter()
         .filter_map(|command| {
+            if *command == 0 {
+                return Some(MenuItem::Separator);
+            }
             COMMANDS
                 .iter()
                 .find(|(key, _)| key == command)
                 .map(|(key, label)| MenuItem::option(*key, *label))
         })
-        .collect();
+        .collect()
+}
+fn context(id: u64, items: Vec<MenuItem>, child: Element, height: f32) -> Element {
     Element::new(
         id,
         Widget::ContextMenu {
@@ -180,29 +186,29 @@ fn scroll(id: u64, content: Element) -> Element {
 }
 const SORT: [&str; 5] = ["Name ↑", "Name ↓", "Modified", "Created", "Size"];
 const COMMANDS: &[(u64, &str)] = &[
-    (15, "New folder   Ctrl+N"),
+    (15, "New folder\tCtrl+N"),
     (16, "New file"),
-    (17, "Rename   F2"),
+    (17, "Rename\tF2"),
     (54, "Sort by name"),
-    (29, "Toggle hidden files   Ctrl+H"),
-    (28, "Bookmark   Ctrl+D"),
-    (18, "Properties   Ctrl+I"),
-    (19, "Open terminal   Ctrl+`"),
-    (20, "Copy   Ctrl+C"),
-    (21, "Cut   Ctrl+X"),
-    (22, "Paste   Ctrl+V"),
-    (23, "Trash   Delete"),
-    (24, "Delete permanently"),
-    (25, "Undo   Ctrl+Z"),
-    (26, "Redo   Ctrl+Y"),
-    (27, "Pin / unpin"),
+    (29, "Toggle hidden files\tCtrl+H"),
+    (28, "Bookmark\tCtrl+D"),
+    (18, "Properties\tCtrl+I"),
+    (19, "Open terminal here\tCtrl+`"),
+    (20, "Copy\tCtrl+C"),
+    (21, "Cut\tCtrl+X"),
+    (22, "Paste\tCtrl+V"),
+    (23, "Move to Trash\tDelete"),
+    (24, "Delete permanently\tShift+Delete"),
+    (25, "Undo\tCtrl+Z"),
+    (26, "Redo\tCtrl+Y"),
+    (27, "Add to / remove from sidebar"),
     (30, "Reset folder"),
     (31, "Search contents"),
     (32, "Settings"),
     (33, "Select all"),
     (34, "Copy path"),
     (35, "Open"),
-    (39, "Quick preview   Space"),
+    (39, "Quick preview\tSpace"),
     (36, "Create link"),
     (37, "Open with…"),
     (38, "Open undo tree"),
@@ -549,6 +555,7 @@ impl Files {
         if self.waker.is_none() {
             self.waker = ctx.wake_handle()
         }
+        design::use_theme(&self.scene);
         if self.watch.as_ref().is_none_or(|w| w.path != self.dir)
             && let Some(wake) = ctx.wake_handle()
         {
@@ -594,7 +601,7 @@ impl Files {
                 side.push(text(126, "Devices").class("section"));
             }
             if i == 3 {
-                side.push(text(127, "Saved").class("section"))
+                side.push(self.saved_heading())
             }
             let label = match i {
                 0 => "Home".into(),
@@ -613,15 +620,15 @@ impl Files {
                 side.push(self.place(52, "Volumes", self.mode == 52))
             }
         }
-        if self.picker.is_none() {
-            side.extend([
-                self.place(57, "Pin here", false)
-                    .drop_target()
-                    .tooltip("Drag files or folders here to pin them"),
-                text(128, "Tools").class("section"),
-                self.place(38, "Undo tree", self.mode == 38),
-                self.place(32, "Settings", self.mode == 32),
-            ])
+        if self.places.len() <= 3 {
+            side.push(self.saved_heading());
+        }
+        if self.picker.is_none() && self.prefs.pins.is_empty() && self.prefs.marks.is_empty() {
+            side.push(
+                text(57, "Drop folders here to keep them in the sidebar")
+                    .class("drop-hint")
+                    .drop_target(),
+            )
         }
         let mut body = vec![];
         if self.wide {
@@ -731,10 +738,22 @@ impl Files {
                 el = el.class("cut")
             }
             if self.picker.is_none() {
-                let ids = [35, 39, 37, 17, 20, 21, 34, 27, 18, 23, 24];
+                let mut items = menu(&[35, 39, 37, 0, 21, 20, 34, 0, 17]);
+                if e.folder {
+                    let pinned = self.prefs.pins.contains(&e.path);
+                    items.push(MenuItem::option(
+                        27,
+                        if pinned {
+                            "Remove from sidebar"
+                        } else {
+                            "Add to sidebar"
+                        },
+                    ));
+                }
+                items.extend(menu(&[0, 23, 24, 0, 18]));
                 el = context(
                     60000 + (i % PAGE) as u64,
-                    &ids,
+                    items,
                     el,
                     if list { 40. } else { 108. },
                 );
@@ -887,7 +906,12 @@ impl Files {
         }
         let mut viewport = scroll(80, content);
         if self.mode == 0 && self.picker.is_none() {
-            let mut container = context(59999, &[15, 16, 22, 19, 29, 32], viewport, 0.);
+            let mut container = context(
+                59999,
+                menu(&[15, 16, 0, 22, 0, 19, 0, 29, 32]),
+                viewport,
+                0.,
+            );
             container.layout.height = Length::Fill;
             viewport = container;
         }
@@ -978,6 +1002,15 @@ impl Files {
         }
         ctx.request_redraw();
         Ok(())
+    }
+    /// The "Saved" sidebar heading; dropping folders on it pins them.
+    fn saved_heading(&self) -> Element {
+        let heading = text(127, "Saved").class("section");
+        if self.picker.is_none() {
+            heading.drop_target()
+        } else {
+            heading
+        }
     }
     fn transfer(&mut self, batch: Vec<Op>, ctx: &AppContext) -> AppResult {
         self.conflict = conflict::Conflict::next(&batch)?;
@@ -1527,9 +1560,9 @@ impl Application for Files {
                     && point[1] < r.y + r.height
             })
         };
-        if hit(51) || hit(57) {
-            if hit(57) {
-                for path in paths {
+        if hit(51) || hit(57) || hit(127) {
+            if !hit(51) {
+                for path in paths.into_iter().filter(|p| p.is_dir()) {
                     if !self.prefs.pins.contains(&path) {
                         self.prefs.pins.push(path)
                     }

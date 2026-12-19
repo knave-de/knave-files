@@ -71,7 +71,7 @@ impl Files {
                     .class("group"),
                 )
             }
-            let (title, key) = command.split_once("   ").unwrap_or((command, ""));
+            let (title, key) = command.split_once('\t').unwrap_or((command, ""));
             let icon = match id {
                 19 => "Terminal",
                 38 => "Undo tree",
