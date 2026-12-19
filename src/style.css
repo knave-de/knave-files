@@ -55,3 +55,6 @@
 .chip { background-color: transparent; color: var(--text-secondary); }
 .chip:hover { background-color: var(--surface-selected); }
 .chip-on { background-color: var(--accent); color: var(--surface); font-weight: 600; }
+.rename-grid, .rename-list { background-color: var(--surface-raised); padding: 2px 6px; font-size: 14px; border-radius: 6px; border: 1px solid var(--accent); }
+.rename-grid { text-align: center; }
+.rename-list { text-align: left; }

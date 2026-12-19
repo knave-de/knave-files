@@ -10,6 +10,7 @@ mod palette;
 mod picker;
 mod preview;
 mod properties;
+mod rename;
 mod search;
 mod selection;
 mod thumbnails;
@@ -114,7 +115,14 @@ fn size(n: u64) -> String {
 fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| PathBuf::from("/"), Into::into)
 }
+/// Tests that run jobs keep their undo history out of the real state folder.
+#[cfg(test)]
+static TEST_STATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 fn state() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_STATE.get() {
+        return dir.clone();
+    }
     env::var_os("XDG_STATE_HOME")
         .map_or_else(|| home().join(".local/state"), PathBuf::from)
         .join("knave-files")
@@ -222,6 +230,7 @@ struct Worker {
     progress: Arc<ops::Progress>,
     history: bool,
     cut: Option<String>,
+    follow: Option<rename::Follow>,
 }
 impl Worker {
     fn label(&self) -> String {
@@ -295,6 +304,7 @@ struct Files {
     listing_error: Option<String>,
     preview: Option<preview::Preview>,
     properties: Option<properties::Properties>,
+    inline: rename::Inline,
 }
 impl Files {
     fn prefs(&self) -> (bool, bool, usize) {
@@ -539,6 +549,7 @@ impl Files {
             ctx.request_redraw();
             return Ok(());
         }
+        self.settle_rename(ctx);
         if self.mode == 42 {
             let palette = self.palette(ctx)?;
             self.scene.replace(palette)?;
@@ -697,6 +708,14 @@ impl Files {
             ])
             .drag_source(e.id, name(&e.path))
             .drag_image(design::image(e, preview));
+            if self
+                .inline
+                .rename
+                .as_ref()
+                .is_some_and(|r| r.path == e.path)
+            {
+                el.children[1] = self.rename_field(list)?;
+            }
             if list {
                 let date = chrono::DateTime::from_timestamp(e.modified as i64, 0)
                     .map(|t| {
@@ -757,9 +776,6 @@ impl Files {
                 53 => "A file with this name exists. Replace it?",
                 51 => "Trash",
                 52 => "Volumes",
-                15 => "New folder",
-                16 => "New file",
-                17 => "Rename",
                 24 => "Permanently delete selection? Type DELETE",
                 48 => "Destination already exists",
                 38 => "Undo tree · choose a state",
@@ -967,6 +983,8 @@ impl Files {
         )?;
         if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 51 | 52 | 53) {
             self.scene.set_focus(Some(ElementId(71)))?
+        } else if self.inline.rename.is_some() {
+            self.focus_rename()?
         } else if self.editing_path && self.path_fresh {
             self.scene.set_focus(Some(ElementId(109)))?;
             self.path_fresh = false
@@ -1031,6 +1049,7 @@ impl Files {
             progress: progress.clone(),
             history,
             cut,
+            follow: None,
         });
         self.next_worker += 3;
         let wake = ctx.wake_handle();
@@ -1065,16 +1084,6 @@ impl Files {
         let mode = std::mem::take(&mut self.mode);
         let s = std::mem::take(&mut self.input);
         match mode {
-            15..=17 => {
-                let p = ops::child(&self.dir, &s)?;
-                let op = if mode == 17 {
-                    let a = self.paths().pop().ok_or("Select a file")?;
-                    Op::Move(a.clone(), ops::child(a.parent().unwrap(), &s)?)
-                } else {
-                    Op::Create(p, mode == 15)
-                };
-                self.run(Job::Run(vec![op]), ctx)?
-            }
             24 if s == "DELETE" => self.run(
                 Job::Run(self.paths().into_iter().map(Op::Delete).collect()),
                 ctx,
@@ -1205,18 +1214,14 @@ impl Files {
                 self.path_fresh = true;
                 self.input = self.dir.display().to_string();
             }
-            15..=17 | 24 | 32 | 42 => {
-                if id == 17 && paths.len() != 1 {
-                    return Err("Select one item".into());
-                }
+            15 | 16 => self.create_inline(id == 15, ctx)?,
+            17 => self.start_rename()?,
+            24 | 32 | 42 => {
                 if id == 24 && paths.is_empty() {
                     return Err("Select items to delete".into());
                 }
                 self.mode = id;
-                self.input = match id {
-                    17 => name(&one),
-                    _ => String::new(),
-                }
+                self.input = String::new()
             }
             18 => {
                 let targets = if paths.is_empty() {
@@ -1590,6 +1595,11 @@ impl Application for Files {
         &mut self.scene
     }
     fn pointer(&mut self, input: &Input, ctx: &mut AppContext) -> AppResult<bool> {
+        if let Input::PointerDown(p) = input
+            && self.rename_pointer(*p, ctx)?
+        {
+            return Ok(true);
+        }
         self.marquee_pointer(input, ctx)
     }
     fn overlay(&mut self) -> Vec<knave_ui::DisplayCommand> {
@@ -1599,6 +1609,9 @@ impl Application for Files {
         self.render(ctx)
     }
     fn action(&mut self, a: Action, ctx: &mut AppContext) -> AppResult {
+        if self.rename_action(&a, ctx)? {
+            return Ok(());
+        }
         if self.editing_path
             && self.scene.focus() != Some(ElementId(109))
             && !matches!(&a, Action::Submitted(ElementId(109), _))
@@ -1804,6 +1817,7 @@ impl Application for Files {
             self.render(ctx)?;
         }
         let mut completed = Vec::new();
+        let mut followed = Vec::new();
         self.workers.retain(|w| {
             let result = match w.rx.try_recv() {
                 Ok(r) => r,
@@ -1812,6 +1826,9 @@ impl Application for Files {
                 }
                 Err(mpsc::TryRecvError::Empty) => return true,
             };
+            if result.is_ok() {
+                followed.push(w.follow.clone())
+            }
             completed.push((
                 w.history,
                 w.progress.cancelled.load(Ordering::Relaxed),
@@ -1831,6 +1848,9 @@ impl Application for Files {
             }
         }
         let refresh = !completed.is_empty();
+        for follow in followed {
+            self.followed(follow)
+        }
         for (history, cancelled, cut, r) in completed {
             if history
                 && let Err(e) = &r
@@ -1864,7 +1884,7 @@ impl Application for Files {
             }
             self.render(ctx)?
         }
-        Ok(())
+        self.rename_wake(text, ctx)
     }
     fn file_dropped(&mut self, p: PathBuf, ctx: &mut AppContext) -> AppResult {
         if self.picker.is_some() {
@@ -1903,6 +1923,9 @@ impl Application for Files {
                 self.dispatch(74, ctx)?
             }
             return Ok(true);
+        }
+        if let Some(handled) = self.rename_key(e, ctx)? {
+            return Ok(handled);
         }
         let shift = e.modifiers.shift;
         if self.mode == 42 {
@@ -2109,6 +2132,7 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         listing_error: None,
         preview: None,
         properties: None,
+        inline: Default::default(),
     };
     if let Err(e) = app.read() {
         app.status = e.to_string()
