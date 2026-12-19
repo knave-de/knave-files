@@ -18,7 +18,11 @@ use wayland_client::{
         wl_data_source::{self, WlDataSource as Source},
         wl_pointer::{self, WlPointer},
         wl_registry::WlRegistry,
+        wl_buffer::WlBuffer,
+        wl_compositor::WlCompositor,
         wl_seat::WlSeat,
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
     },
 };
@@ -96,6 +100,87 @@ struct State {
     bytes: Vec<u8>,
     local: Vec<u8>,
     grant: Option<tempfile::NamedTempFile>,
+    compositor: Option<WlCompositor>,
+    shm: Option<WlShm>,
+    icon: Option<(WlSurface, WlBuffer)>,
+}
+/// Logical edge of the square the drag icon is fitted into.
+const ICON: u32 = 48;
+/// Icon offset from the pointer, matching the in-window drag ghost.
+const ICON_OFFSET: i32 = 12;
+impl State {
+    /// Fit `image` into an `ICON` square as a premultiplied ARGB8888 shm buffer
+    /// on its own surface. Version 3 compositors get a 2x buffer for HiDPI.
+    fn icon_surface(&mut self, q: &QueueHandle<Self>, image: &knave_ui::UiImage) -> Option<WlSurface> {
+        let compositor = self.compositor.as_ref()?;
+        let shm = self.shm.as_ref()?;
+        let (sw, sh) = (image.width(), image.height());
+        let pixels = image.pixels();
+        if sw == 0 || sh == 0 || pixels.len() < (sw * sh * 4) as usize {
+            return None;
+        }
+        let scale = if compositor.version() >= 3 { 2 } else { 1 };
+        let edge = ICON * scale;
+        let fit = (edge as f32 / sw.max(sh) as f32).min(1.0 * scale as f32);
+        let w = ((sw as f32 * fit).round() as u32).clamp(1, edge);
+        let h = ((sh as f32 * fit).round() as u32).clamp(1, edge);
+        // Box filter: average every source pixel that falls into each target pixel.
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let (y0, y1) = (y * sh / h, ((y + 1) * sh).div_ceil(h).max(y * sh / h + 1));
+            for x in 0..w {
+                let (x0, x1) = (x * sw / w, ((x + 1) * sw).div_ceil(w).max(x * sw / w + 1));
+                let mut sum = [0u32; 4];
+                for sy in y0..y1.min(sh) {
+                    for sx in x0..x1.min(sw) {
+                        let i = ((sy * sw + sx) * 4) as usize;
+                        let a = u32::from(pixels[i + 3]);
+                        for c in 0..3 {
+                            sum[c] += u32::from(pixels[i + c]) * a / 255;
+                        }
+                        sum[3] += a;
+                    }
+                }
+                let n = ((y1.min(sh) - y0) * (x1.min(sw) - x0)).max(1);
+                let o = ((y * w + x) * 4) as usize;
+                // Little-endian ARGB8888 is B, G, R, A in memory.
+                out[o] = (sum[2] / n) as u8;
+                out[o + 1] = (sum[1] / n) as u8;
+                out[o + 2] = (sum[0] / n) as u8;
+                out[o + 3] = (sum[3] / n) as u8;
+            }
+        }
+        let fd = rustix::fs::memfd_create("knave-drag-icon", rustix::fs::MemfdFlags::CLOEXEC).ok()?;
+        let mut file = File::from(fd);
+        file.write_all(&out).ok()?;
+        let pool = shm.create_pool(file.as_fd(), out.len() as i32, q, ());
+        let buffer = pool.create_buffer(
+            0,
+            w as i32,
+            h as i32,
+            (w * 4) as i32,
+            wl_shm::Format::Argb8888,
+            q,
+            (),
+        );
+        pool.destroy();
+        let surface = compositor.create_surface(q, ());
+        if scale > 1 {
+            surface.set_buffer_scale(scale as i32);
+        }
+        // Before wl_surface v5, attach offsets position the icon relative to the hotspot.
+        surface.attach(Some(&buffer), ICON_OFFSET, ICON_OFFSET);
+        surface.damage(0, 0, i32::MAX, i32::MAX);
+        surface.commit();
+        self.icon = Some((surface.clone(), buffer));
+        Some(surface)
+    }
+    fn release_icon(&mut self) {
+        if let Some((surface, buffer)) = self.icon.take() {
+            surface.destroy();
+            buffer.destroy();
+        }
+    }
 }
 impl Drag {
     pub fn new(
@@ -145,6 +230,10 @@ impl Drag {
         let seat: WlSeat = globals.bind(&q, 1..=5, ()).ok()?;
         let manager: Manager = globals.bind(&q, 3..=3, ()).ok()?;
         let device = manager.get_data_device(&seat, &q, ());
+        // Optional: without them the drag still works, only without an icon.
+        // Version 4 keeps attach offsets valid for placing the icon.
+        let compositor = globals.bind::<WlCompositor, _, _>(&q, 1..=4, ()).ok();
+        let shm = globals.bind::<WlShm, _, _>(&q, 1..=1, ()).ok();
         let _pointer = seat.get_pointer(&q, ());
         conn.flush().ok()?;
         let state = Arc::new(Mutex::new(State {
@@ -160,6 +249,9 @@ impl Drag {
             bytes: vec![],
             local: vec![],
             grant: None,
+            compositor,
+            shm,
+            icon: None,
         }));
         // Winit may sleep through events routed exclusively to a foreign queue.
         // Dispatch on the display fd and wake the host only for actual drops.
@@ -213,7 +305,7 @@ impl Drag {
             worker: Some(worker),
         })
     }
-    pub fn begin(&mut self, bytes: Vec<u8>, flags: u8) -> bool {
+    pub fn begin(&mut self, bytes: Vec<u8>, flags: u8, icon: Option<&knave_ui::UiImage>) -> bool {
         let mut s = self.state.lock().unwrap();
         let Some(serial) = s.serial.take() else {
             return false;
@@ -230,7 +322,10 @@ impl Drag {
         }
         source.set_actions(DndAction::Copy);
         s.bytes = bytes;
-        s.device.start_drag(Some(&source), &s.surface, None, serial);
+        s.release_icon();
+        let icon = icon.and_then(|image| s.icon_surface(&self.queue, image));
+        s.device
+            .start_drag(Some(&source), &s.surface, icon.as_ref(), serial);
         s.source = Some(source);
         let _ = self.connection.flush();
         true
@@ -270,6 +365,11 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 }
 delegate_noop!(State: ignore Manager);
 delegate_noop!(State: ignore WlSeat);
+delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: ignore WlShmPool);
+delegate_noop!(State: ignore WlBuffer);
+delegate_noop!(State: ignore WlSurface);
 impl Dispatch<WlPointer, ()> for State {
     fn event(
         s: &mut Self,
@@ -317,7 +417,8 @@ impl Dispatch<Source, ()> for State {
                 s.source = None;
                 s.bytes.clear();
                 s.grant = None;
-                s.local.clear()
+                s.local.clear();
+                s.release_icon();
             }
             _ => {}
         }

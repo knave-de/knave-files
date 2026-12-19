@@ -6,3 +6,5 @@ On Wayland, a dedicated calloop queue handles file drag offers and pointer seria
 The window host also skips redundant cursor and input method updates during pointer motion.
 
 Portal callers can supply a parent handle through WindowOptions. X11 windows receive transient and dialog properties before mapping. Wayland imports exported parents on the existing display queue with xdg-foreign v2 or v1 when available.
+
+When a drag leaves the window, the Wayland drag carries the scene's drag preview image as its icon. The image is fitted into a 48px square, rendered at 2x when the compositor supports buffer scale, and placed 12px below and right of the pointer like the in-window ghost. Without wl_compositor or wl_shm, the drag proceeds without an icon.

@@ -6,6 +6,7 @@ Based on the MIT-licensed knave-ui 0.0.2 crate. `src/` and `tests/` match knave-
 - Computed styles carry their in-scope custom properties, so resolving `var()` no longer rematches every rule against every ancestor.
 - Ellipsized labels are cached per node instead of being reshaped on every paint.
 - The drop-target outline color is resolved only for the drop target.
+- Drag sources can carry a preview image shown in the drag ghost, and an active ghost's label can be updated (knave-ui branch `feat/drag-preview`, commit `e5ef40a`).
 - Hover is re-resolved after layout, so highlights and tooltips follow content that scrolls under a still pointer.
 
 The local copy omits the crate's Cargo.lock and Cargo.toml.orig.

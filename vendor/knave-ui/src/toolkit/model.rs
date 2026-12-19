@@ -737,6 +737,8 @@ pub struct DragSource {
     pub payload: u64,
     /// Short label painted beside the pointer while dragging.
     pub label: String,
+    /// Optional preview painted before the label, such as a file icon or thumbnail.
+    pub image: Option<crate::UiImage>,
 }
 impl DragSource {
     /// Create a drag source carrying `payload` and floating ghost `label`.
@@ -744,7 +746,13 @@ impl DragSource {
         Self {
             payload,
             label: label.into(),
+            image: None,
         }
+    }
+    /// Paint `image` before the ghost label while dragging.
+    pub fn with_image(mut self, image: crate::UiImage) -> Self {
+        self.image = Some(image);
+        self
     }
 }
 
@@ -956,6 +964,14 @@ impl Element {
     /// shared four-logical-pixel threshold. `label` is painted beside the pointer.
     pub fn drag_source(mut self, payload: u64, label: impl Into<String>) -> Self {
         self.drag_source = Some(DragSource::new(payload, label));
+        self
+    }
+    /// Show `image` in the drag ghost. Call after [`Element::drag_source`]; it
+    /// does nothing on an element without a drag source.
+    pub fn drag_image(mut self, image: crate::UiImage) -> Self {
+        if let Some(source) = &mut self.drag_source {
+            source.image = Some(image);
+        }
         self
     }
     /// Accept every application payload in this element and its passive descendants.

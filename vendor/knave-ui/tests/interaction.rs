@@ -3482,3 +3482,45 @@ fn ellipsized_labels_are_not_reshaped_on_every_repaint() {
     assert_eq!(count.get(), 0, "repaint re-measured cached ellipsis text");
     assert_eq!(shown(&again), shown(&first));
 }
+#[test]
+fn drag_ghost_shows_the_preview_image_and_follows_label_updates() {
+    let image = knave_ui::UiImage::from_rgba(2, 2, vec![255; 16]).unwrap();
+    let source = leaf(1, Widget::Button("report.pdf".into()))
+        .drag_source(7, "report.pdf")
+        .drag_image(image.clone());
+    let mut s = scene(vec![source, leaf(2, Widget::Button("Folder".into())).drop_target()]);
+    s.event(Input::PointerDown([20.0, 20.0]));
+    let began = s.event(Input::PointerMove([20.0, 40.0])).action;
+    assert!(matches!(began, Some(Action::DragBegan { payload: 7, .. })));
+    let ghost = |s: &mut Scene| {
+        let list = s.display_list([400.0, 400.0], &mut Metrics);
+        let images = list
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::Image { image: i, .. } if *i == image))
+            .count();
+        let labels = list
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::Text { text, .. } if text.ends_with(".pdf") || text.ends_with("items") => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (images, labels)
+    };
+    let (images, labels) = ghost(&mut s);
+    assert_eq!(images, 1);
+    assert!(labels.contains(&"report.pdf".to_string()));
+    assert_eq!(s.drag_preview().map(|(label, _)| label), Some("report.pdf"));
+    // Same payload: the active ghost updates instead of cancelling.
+    s.set_drag_source(
+        ElementId(1),
+        Some(DragSource::new(7, "3 items").with_image(image.clone())),
+    )
+    .unwrap();
+    assert_eq!(s.dragging(), Some(ElementId(1)));
+    assert!(ghost(&mut s).1.contains(&"3 items".to_string()));
+}

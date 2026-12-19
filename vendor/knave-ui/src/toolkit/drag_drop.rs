@@ -14,6 +14,7 @@ pub(super) struct DragState {
     pub source: ElementId,
     pub payload: u64,
     pub label: String,
+    pub image: Option<crate::UiImage>,
     pub target: Option<ElementId>,
 }
 
@@ -23,13 +24,23 @@ impl Scene {
         self.drag.as_ref().map(|drag| drag.source)
     }
 
+    /// Label and preview image of the active drag ghost. Window hosts can use
+    /// them for a platform drag icon when the drag leaves the window.
+    pub fn drag_preview(&self) -> Option<(&str, Option<&crate::UiImage>)> {
+        self.drag
+            .as_ref()
+            .map(|drag| (drag.label.as_str(), drag.image.as_ref()))
+    }
+
     /// Compatible drop target under the active drag pointer.
     pub fn drag_target(&self) -> Option<ElementId> {
         self.drag.as_ref().and_then(|drag| drag.target)
     }
 
     /// Replace or clear an element's drag source payload. Clearing or changing
-    /// the payload of an active source cancels its gesture.
+    /// the payload of an active source cancels its gesture. Keeping the payload
+    /// updates an active ghost's label and image, for example to show a count
+    /// after `Action::DragBegan`.
     pub fn set_drag_source(
         &mut self,
         id: ElementId,
@@ -48,6 +59,13 @@ impl Scene {
                 .then(|| self.interaction_style_snapshot());
         if active && payload_changes {
             self.cancel_capture();
+        }
+        if active
+            && !payload_changes
+            && let (Some(drag), Some(source)) = (&mut self.drag, &source)
+        {
+            drag.label = source.label.clone();
+            drag.image = source.image.clone();
         }
         self.nodes[i].element.drag_source = source;
         if let Some(previous_styles) = previous_styles {
@@ -99,6 +117,7 @@ impl Scene {
                 source,
                 payload: definition.payload,
                 label: definition.label,
+                image: definition.image,
                 target: None,
             });
         }
@@ -232,6 +251,7 @@ impl Scene {
             return;
         };
         let label = drag.label.clone();
+        let image = drag.image.clone();
         let style = TextStyle {
             color: scene.theme_color("--text").unwrap_or(crate::Color::TEXT),
             font_size: 13.0,
@@ -241,8 +261,15 @@ impl Scene {
         };
         let measured = text.measure(&label, &style, 280.0);
         let padding = 8.0;
-        let width = (measured.size[0] + padding * 2.0).clamp(48.0, 300.0);
-        let height = (measured.size[1] + padding * 2.0).max(28.0);
+        // Preview images sit in a square before the label.
+        let icon = if image.is_some() { 32.0 } else { 0.0 };
+        let gap = if image.is_some() && !label.is_empty() {
+            8.0
+        } else {
+            0.0
+        };
+        let width = (measured.size[0] + icon + gap + padding * 2.0).clamp(48.0, 300.0);
+        let height = (measured.size[1].max(icon) + padding * 2.0).max(28.0);
         let viewport = scene.viewport;
         let bounds = crate::Rect::new(
             (scene.pointer[0] + 12.0)
@@ -274,12 +301,31 @@ impl Scene {
             transform: Transform2D::IDENTITY,
             clip,
         });
+        if let Some(image) = image {
+            scene.list.commands.push(DisplayCommand::Image {
+                bounds: crate::Rect::new(
+                    bounds.x + padding,
+                    bounds.y + (bounds.height - icon) / 2.0,
+                    icon,
+                    icon,
+                ),
+                image,
+                style: crate::ImageStyle {
+                    fit: crate::ImageFit::Contain,
+                    opacity: 1.0,
+                    corner_radius: 4.0,
+                },
+                transform: Transform2D::IDENTITY,
+                clip,
+            });
+        }
+        let text_x = bounds.x + padding + icon + gap;
         scene.list.commands.push(DisplayCommand::Text {
             bounds: crate::Rect::new(
-                bounds.x + padding,
-                bounds.y + padding,
-                (bounds.width - padding * 2.0).max(0.0),
-                (bounds.height - padding * 2.0).max(0.0),
+                text_x,
+                bounds.y + (bounds.height - measured.size[1]) / 2.0,
+                (bounds.x + bounds.width - padding - text_x).max(0.0),
+                measured.size[1],
             ),
             text: label,
             style,

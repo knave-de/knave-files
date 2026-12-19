@@ -1195,10 +1195,18 @@ impl<A: Application> Host<A> {
                 self.input(Input::PointerMove(self.pointer))?;
                 if let Some(gpu) = self.gpu.as_mut() {
                     let dim = gpu.window.inner_size().to_logical::<f32>(scale);
+                    let icon = self
+                        .app
+                        .scene()
+                        .drag_preview()
+                        .and_then(|(_, image)| image.cloned());
                     if (p.x < 0. || p.y < 0. || p.x >= dim.width || p.y >= dim.height)
                         && let Some(source) = self.app.scene().dragging()
                         && let Some((bytes, flags)) = self.app.drag_uris(source)
-                        && gpu.drag.as_mut().is_some_and(|d| d.begin(bytes, flags))
+                        && gpu
+                            .drag
+                            .as_mut()
+                            .is_some_and(|d| d.begin(bytes, flags, icon.as_ref()))
                     {
                         self.input(Input::Cancel)?;
                     }
