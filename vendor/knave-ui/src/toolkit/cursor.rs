@@ -22,7 +22,7 @@ impl Scene {
                 .widget
                 .menu()
                 .unwrap_or_default();
-            let mut y = menu.bounds.y - menu.scroll;
+            let mut y = menu.bounds.y + super::input::MENU_INSET - menu.scroll;
             for item in items {
                 let height = super::input::row_height(item);
                 if self.pointer[1] >= y && self.pointer[1] < y + height {

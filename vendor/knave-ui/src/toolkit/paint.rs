@@ -65,7 +65,7 @@ impl Scene {
             self.list.commands.push(DisplayCommand::EndOpacity);
         }
         self.overlay_start = overlay_start.unwrap_or(self.list.commands.len());
-        self.paint_menu();
+        self.paint_menu(text);
         Self::paint_drag_ghost(self, text);
         if self.menu.is_none()
             && self.capture.is_none()
@@ -885,7 +885,8 @@ impl Scene {
             shape(&mut self.list, b, clip, paint);
         }
     }
-    fn paint_menu(&mut self) {
+    fn paint_menu(&mut self, text: &mut dyn TextMeasurer) {
+        self.fit_menu_width(text);
         let Some(menu) = &self.menu else {
             return;
         };
@@ -960,7 +961,7 @@ impl Scene {
             }
             return;
         };
-        let mut y = b.y - menu.scroll;
+        let mut y = b.y + super::input::MENU_INSET - menu.scroll;
         // Row backgrounds precede labels; rows are disjoint and clipped to the menu.
         let mut labels = Vec::new();
         for (index, item) in items.iter().enumerate() {
@@ -1017,20 +1018,41 @@ impl Scene {
                             .background
                             .clone()
                             .unwrap_or_else(|| ShapePaint::fill(Color::rgba(0, 0, 0, 0)));
-                        let paint =
+                        let mut paint =
                             part_background(self, owner, "menu-item", state, &base, default);
-                        shape(&mut self.list, row, clip, paint);
+                        if paint.radii == CornerRadii::default() {
+                            paint.radii = CornerRadii::uniform(6.0);
+                        }
+                        let inset = Rect::new(
+                            row.x + MENU_ROW_INSET,
+                            row.y,
+                            (row.width - 2.0 * MENU_ROW_INSET).max(0.0),
+                            row.height,
+                        );
+                        shape(&mut self.list, inset, clip, paint);
                     }
                     let mut text = part.map_or(base.text, |part| part.text_style());
                     text.wrap = TextWrap::None;
                     if !enabled {
                         text.color.alpha = ((u16::from(text.color.alpha) * 100 + 127) / 255) as u8;
                     }
-                    labels.push((
-                        Rect::new(row.x + 10.0, row.y, row.width - 20.0, row.height),
-                        label.clone(),
-                        text,
-                    ));
+                    // A tab separates the label from a right-aligned, muted shortcut hint.
+                    let (title, hint) = label.split_once('\t').unwrap_or((label, ""));
+                    let inner = Rect::new(
+                        row.x + MENU_TEXT_INSET,
+                        row.y,
+                        (row.width - 2.0 * MENU_TEXT_INSET).max(0.0),
+                        row.height,
+                    );
+                    text.align = crate::TextAlign::Start;
+                    if !hint.is_empty() {
+                        let mut muted = text.clone();
+                        muted.align = crate::TextAlign::End;
+                        muted.color.alpha =
+                            ((u16::from(muted.color.alpha) * 150 + 127) / 255) as u8;
+                        labels.push((inner, hint.trim().to_owned(), muted));
+                    }
+                    labels.push((inner, title.trim_end().to_owned(), text));
                 }
             }
         }
@@ -1039,6 +1061,48 @@ impl Scene {
         }
         if grouped {
             self.list.commands.push(DisplayCommand::EndOpacity);
+        }
+    }
+}
+/// Horizontal inset of a highlighted menu row inside the menu surface.
+const MENU_ROW_INSET: f32 = 4.0;
+/// Horizontal inset of menu labels and shortcut hints inside the menu surface.
+const MENU_TEXT_INSET: f32 = 14.0;
+/// Minimum space between a menu label and its shortcut hint.
+const MENU_HINT_GAP: f32 = 28.0;
+impl Scene {
+    /// Widen an open menu to fit its longest label and shortcut hint.
+    fn fit_menu_width(&mut self, text: &mut dyn TextMeasurer) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let owner = &self.nodes[self.indices[&menu.owner]];
+        let Some(items) = owner.element.widget.menu() else {
+            return;
+        };
+        let mut style = self
+            .computed_style_for(owner.element.id, InteractionState::default())
+            .unwrap_or_else(|| ComputedStyle::from(&owner.element))
+            .style
+            .text;
+        style.wrap = TextWrap::None;
+        let mut width: f32 = 0.0;
+        for item in items {
+            if let MenuItem::Option { label, .. } = item {
+                let (title, hint) = label.split_once('\t').unwrap_or((label, ""));
+                let mut w = text.measure(title.trim_end(), &style, f32::MAX).size[0];
+                if !hint.trim().is_empty() {
+                    w += MENU_HINT_GAP + text.measure(hint.trim(), &style, f32::MAX).size[0];
+                }
+                width = width.max(w);
+            }
+        }
+        let width = (width + 2.0 * MENU_TEXT_INSET).ceil();
+        if self.menu.as_ref().is_some_and(|m| m.content_width != width) {
+            if let Some(m) = &mut self.menu {
+                m.content_width = width;
+            }
+            self.update_menu_bounds();
         }
     }
 }

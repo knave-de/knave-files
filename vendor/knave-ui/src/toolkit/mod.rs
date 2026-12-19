@@ -88,6 +88,8 @@ struct MenuState {
     pressed: Option<usize>,
     scroll: f32,
     bounds: Rect,
+    /// Widest row (label, shortcut and padding), measured at paint time.
+    content_width: f32,
 }
 
 /// Owns scene structure, widget values and input state. Storage is bounded by `MAX_ELEMENTS`.

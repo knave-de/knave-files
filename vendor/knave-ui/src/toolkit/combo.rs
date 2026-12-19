@@ -48,6 +48,7 @@ impl Scene {
                 pressed: None,
                 scroll: 0.0,
                 bounds: Rect::default(),
+                content_width: 0.0,
             });
             self.update_menu_bounds();
         }

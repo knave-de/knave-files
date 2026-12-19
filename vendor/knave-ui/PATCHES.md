@@ -9,5 +9,6 @@ Based on the MIT-licensed knave-ui 0.0.2 crate. `src/` and `tests/` match knave-
 - Drag sources can carry a preview image shown in the drag ghost, and an active ghost's label can be updated (knave-ui branch `feat/drag-preview`, commit `9154287`, PR #39).
 - Hover is re-resolved after layout, so highlights and tooltips follow content that scrolls under a still pointer.
 - Tooltips are sized to their text instead of always 280px wide (knave-ui PR #40, https://github.com/knave-de/knave-ui/pull/40, commit `9903020`).
+- Menus fit their widest row, grow to the window height before scrolling, left-align labels and draw a tab-separated shortcut hint right-aligned and muted (knave-ui PR #41, https://github.com/knave-de/knave-ui/pull/41, commit `d63ab42`).
 
 The local copy omits the crate's Cargo.lock and Cargo.toml.orig.

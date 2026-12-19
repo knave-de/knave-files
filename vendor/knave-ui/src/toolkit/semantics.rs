@@ -287,7 +287,7 @@ impl Scene {
         let Some(items) = self.nodes[self.indices[&owner]].element.widget.menu() else {
             return Vec::new();
         };
-        let mut y = menu.bounds.y - menu.scroll;
+        let mut y = menu.bounds.y + super::input::MENU_INSET - menu.scroll;
         let mut result = Vec::new();
         for (position, item) in items.iter().enumerate() {
             let height = super::input::row_height(item);

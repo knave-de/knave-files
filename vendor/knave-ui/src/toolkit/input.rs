@@ -848,6 +848,7 @@ impl Scene {
                     pressed: None,
                     scroll: 0.0,
                     bounds: Rect::default(),
+                    content_width: 0.0,
                 });
                 self.update_menu_bounds();
                 self.reveal_menu();
@@ -862,6 +863,7 @@ impl Scene {
                     pressed: None,
                     scroll: 0.0,
                     bounds: Rect::default(),
+                    content_width: 0.0,
                 });
                 self.update_menu_bounds();
                 None
@@ -1457,8 +1459,13 @@ impl Scene {
             let anchor = m
                 .anchor
                 .map_or(anchor, |p| Rect::new(p[0], p[1], 180.0, 0.0));
-            let h = total.min(280.0).min(self.viewport.height);
-            let w = anchor.width.max(180.0).min(self.viewport.width);
+            // Show every row when the window allows it; scroll only when it doesn't.
+            let h = total.min(self.viewport.height);
+            let w = anchor
+                .width
+                .max(180.0)
+                .max(m.content_width)
+                .min(self.viewport.width);
             let y = if anchor.y + anchor.height + h <= self.viewport.height {
                 anchor.y + anchor.height
             } else {
@@ -1477,14 +1484,16 @@ impl Scene {
         self.menu
             .as_ref()
             .and_then(|m| self.nodes[self.indices[&m.owner]].element.widget.menu())
-            .map_or(0.0, |items| items.iter().map(row_height).sum())
+            .map_or(0.0, |items| {
+                items.iter().map(row_height).sum::<f32>() + 2.0 * MENU_INSET
+            })
     }
     fn menu_item_at(&self, p: [f32; 2]) -> Option<usize> {
         let menu = self.menu.as_ref()?;
         if !contains(menu.bounds, p) {
             return None;
         }
-        let mut y = menu.bounds.y - menu.scroll;
+        let mut y = menu.bounds.y + MENU_INSET - menu.scroll;
         for (i, item) in self.nodes[self.indices[&menu.owner]]
             .element
             .widget
@@ -1576,7 +1585,7 @@ impl Scene {
             .widget
             .menu()
             .unwrap();
-        let top: f32 = items[..index].iter().map(row_height).sum();
+        let top: f32 = MENU_INSET + items[..index].iter().map(row_height).sum::<f32>();
         let bottom = top + row_height(&items[index]);
         let m = self.menu.as_mut().unwrap();
         if top < m.scroll {
@@ -1586,6 +1595,8 @@ impl Scene {
         }
     }
 }
+/// Vertical padding above the first and below the last menu row.
+pub(super) const MENU_INSET: f32 = 4.0;
 pub(super) fn row_height(item: &MenuItem) -> f32 {
     if matches!(item, MenuItem::Separator) {
         10.0
