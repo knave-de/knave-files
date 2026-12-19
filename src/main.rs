@@ -1660,7 +1660,8 @@ impl Application for Files {
         }
         Ok(())
     }
-    fn wake(&mut self, _: &mut dyn TextMeasurer, ctx: &mut AppContext) -> AppResult {
+    fn wake(&mut self, text: &mut dyn TextMeasurer, ctx: &mut AppContext) -> AppResult {
+        self.marquee_tick(text, ctx)?;
         if self.preview.as_mut().is_some_and(preview::Preview::collect) {
             self.render(ctx)?
         }
