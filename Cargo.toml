@@ -36,6 +36,11 @@ debug = 1
 opt-level = 2
 debug = 1
 
+[dev-dependencies]
+knave-renderer = "0.0.2"
+pollster = "1"
+wgpu = "30.0.1"
+
 [patch.crates-io]
 knave-ui = { path = "vendor/knave-ui" }
 knave-renderer = { path = "vendor/knave-renderer" }

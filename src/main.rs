@@ -1757,36 +1757,7 @@ impl Application for Files {
         Ok(true)
     }
 }
-fn main() -> AppResult {
-    let arg = env::args_os().nth(1);
-    match arg.as_deref().and_then(|s| s.to_str()) {
-        Some("--portal") => return chooser::serve(),
-        Some("--version" | "-V") => {
-            println!("knave-files {}", env!("KNAVE_DISPLAY_VERSION"));
-            return Ok(());
-        }
-        Some("--help" | "-h") => {
-            println!("knave-files [DIRECTORY]");
-            return Ok(());
-        }
-        _ => {}
-    }
-    let picker: Option<picker::Picker> = if arg.as_deref() == Some(std::ffi::OsStr::new("--choose"))
-    {
-        Some(serde_json::from_reader(std::io::stdin().lock())?)
-    } else {
-        None
-    };
-    let dir = if let Some(request) = &picker {
-        request
-            .folder
-            .clone()
-            .filter(|p| p.is_absolute() && p.is_dir())
-            .unwrap_or_else(home)
-    } else {
-        arg.map_or_else(home, PathBuf::from)
-    }
-    .canonicalize()?;
+fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
     let save_name = picker
         .as_ref()
         .and_then(|r| r.name.clone())
@@ -1842,6 +1813,39 @@ fn main() -> AppResult {
     if let Err(e) = app.read() {
         app.status = e.to_string()
     }
+    Ok(app)
+}
+fn main() -> AppResult {
+    let arg = env::args_os().nth(1);
+    match arg.as_deref().and_then(|s| s.to_str()) {
+        Some("--portal") => return chooser::serve(),
+        Some("--version" | "-V") => {
+            println!("knave-files {}", env!("KNAVE_DISPLAY_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!("knave-files [DIRECTORY]");
+            return Ok(());
+        }
+        _ => {}
+    }
+    let picker: Option<picker::Picker> = if arg.as_deref() == Some(std::ffi::OsStr::new("--choose"))
+    {
+        Some(serde_json::from_reader(std::io::stdin().lock())?)
+    } else {
+        None
+    };
+    let dir = if let Some(request) = &picker {
+        request
+            .folder
+            .clone()
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .unwrap_or_else(home)
+    } else {
+        arg.map_or_else(home, PathBuf::from)
+    }
+    .canonicalize()?;
+    let app = new_files(dir, picker)?;
     knave_app::run_with_options(
         WindowOptions::new("Knave Files", [1000., 670.])
             .min_size([680., 400.])
@@ -1849,4 +1853,221 @@ fn main() -> AppResult {
             .portal_parent(app.picker.as_ref().and_then(|picker| picker.parent.clone())),
         app,
     )
+}
+
+#[cfg(test)]
+mod perf {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    struct Gpu {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        view: wgpu::TextureView,
+        painter: knave_renderer::WgpuPainter,
+    }
+    fn gpu(size: [u32; 2]) -> Gpu {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let painter = knave_renderer::WgpuPainter::new(&device, &queue, format).expect("painter");
+        Gpu {
+            device,
+            queue,
+            view,
+            painter,
+        }
+    }
+    #[derive(Default)]
+    struct Cost {
+        event: Duration,
+        paint: Duration,
+        encode: Duration,
+    }
+    /// Mirrors the window host: event, layout + display list, GPU encode.
+    fn frame(app: &mut Files, gpu: &mut Gpu, size: [f32; 2], input: Input, cost: &mut Cost) {
+        let t = Instant::now();
+        app.scene.layout(size, &mut gpu.painter);
+        let _ = app.scene.event(input);
+        cost.event += t.elapsed();
+        let t = Instant::now();
+        let list = app.scene.display_list(size, &mut gpu.painter).clone();
+        cost.paint += t.elapsed();
+        let t = Instant::now();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        gpu.painter
+            .encode(
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                &gpu.view,
+                (size[0] as u32, size[1] as u32),
+                &list,
+            )
+            .unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        cost.encode += t.elapsed();
+    }
+    fn report(name: &str, n: u32, c: &Cost, app: &Files) {
+        let ms = |d: Duration| d.as_secs_f64() * 1000. / n as f64;
+        let s = app.scene.stats();
+        println!(
+            "{name:12} per frame: event {:.2} ms  paint {:.2} ms  encode {:.2} ms   (layouts {} paints {} measured {} visible {})",
+            ms(c.event),
+            ms(c.paint),
+            ms(c.encode),
+            s.layouts,
+            s.paints,
+            s.measured_texts,
+            s.visible_elements
+        );
+    }
+
+    /// `KNAVE_FILES_BENCH_DIR=~/Downloads cargo test --release perf -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn interaction_cost() {
+        let tmp;
+        let dir = match env::var_os("KNAVE_FILES_BENCH_DIR") {
+            Some(d) => PathBuf::from(d),
+            None => {
+                tmp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+                for i in 0..env::var("KNAVE_FILES_BENCH_N")
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(400)
+                {
+                    fs::write(tmp.path().join(format!("file number {i:04}.txt")), b"x").unwrap();
+                }
+                tmp.path().to_path_buf()
+            }
+        };
+        let size = [1000f32, 670.];
+        let mut gpu = gpu([1000, 670]);
+        let mut app = new_files(dir.canonicalize().unwrap(), None).unwrap();
+        if env::var_os("KNAVE_FILES_BENCH_LIST").is_some() {
+            app.prefs.defaults.list = Some(true);
+            app.prefs.folders.clear();
+        }
+        let mut ctx = AppContext::headless(size, 1.0);
+        let t = Instant::now();
+        app.render(&mut ctx).unwrap();
+        let mut c = Cost::default();
+        frame(
+            &mut app,
+            &mut gpu,
+            size,
+            Input::PointerMove([600., 300.]),
+            &mut c,
+        );
+        println!(
+            "items {}  initial render {:.1} ms",
+            app.items.len(),
+            t.elapsed().as_secs_f64() * 1000.
+        );
+        let n = 60;
+        for (name, make) in [
+            (
+                "scroll",
+                &(|i: u32| Input::Scroll {
+                    position: [600., 300.],
+                    delta: [0., if i % 40 < 20 { 30. } else { -30. }],
+                }) as &dyn Fn(u32) -> Input,
+            ),
+            ("hover", &|i| {
+                Input::PointerMove([300. + (i % 50) as f32 * 12., 200. + (i % 7) as f32 * 40.])
+            }),
+            ("idle", &|_| Input::PointerMove([600., 300.])),
+            ("fling", &|i| Input::Scroll {
+                position: [600., 300.],
+                delta: [0., if i < 30 { 400. } else { -400. }],
+            }),
+        ] {
+            let mut c = Cost::default();
+            for i in 0..n {
+                frame(&mut app, &mut gpu, size, make(i), &mut c);
+            }
+            report(name, n, &c, &app);
+        }
+        let mut c = Cost::default();
+        for _ in 0..10 {
+            frame(
+                &mut app,
+                &mut gpu,
+                size,
+                Input::ContextMenu([400., 200.]),
+                &mut c,
+            );
+            frame(
+                &mut app,
+                &mut gpu,
+                size,
+                Input::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: KeyModifiers::default(),
+                },
+                &mut c,
+            );
+        }
+        report("context menu", 20, &c, &app);
+        // Resorting rebuilds the whole scene, like most state changes in Files.
+        let t = Instant::now();
+        let (mut read, mut build, mut layout, mut paint) = Default::default();
+        for sort in [1, 2, 0] {
+            app.prefs.defaults.sort = Some(sort);
+            app.prefs.folders.clear();
+            let s = Instant::now();
+            app.read().unwrap();
+            read += s.elapsed();
+            let s = Instant::now();
+            app.render(&mut ctx).unwrap();
+            build += s.elapsed();
+            let s = Instant::now();
+            app.scene.layout(size, &mut gpu.painter);
+            layout += s.elapsed();
+            let s = Instant::now();
+            let mut c = Cost::default();
+            frame(
+                &mut app,
+                &mut gpu,
+                size,
+                Input::PointerMove([600., 300.]),
+                &mut c,
+            );
+            paint += s.elapsed();
+        }
+        let ms = |d: Duration| d.as_secs_f64() * 1000. / 3.;
+        println!(
+            "resort parts: read {:.1} ms  build+replace {:.1} ms  layout {:.1} ms  paint+encode {:.1} ms",
+            ms(read),
+            ms(build),
+            ms(layout),
+            ms(paint)
+        );
+        println!(
+            "resort       per change: {:.1} ms",
+            t.elapsed().as_secs_f64() * 1000. / 3.
+        );
+    }
 }
