@@ -1,7 +1,9 @@
 .root { padding: 0px; }
 .bar { background-color: var(--surface-raised); padding: 9px 12px; border-bottom: 1px solid var(--border); }
-.path { background-color: var(--surface-sunken); padding: 2px 6px; border-radius: 8px; border: 1px solid var(--border); }
-.tool, .crumb, .current, .file, .folder { background-color: transparent; border: 0px solid transparent; border-radius: 7px; }
+.path, .path-edit { background-color: var(--surface-raised); padding: 2px 6px; border-radius: 8px; border: 1px solid var(--border-strong); }
+.path-edit { padding: 2px 12px; font-size: 14px; }
+.path-edit:focus { border-color: var(--accent); }
+.tool, .crumb, .current, .filler, .file, .folder { background-color: transparent; border: 0px solid transparent; border-radius: 7px; }
 .tool { padding: 7px; }
 .tool:disabled { opacity: 0.35; }
 .crumb, .current { padding: 2px; font-size: 14px; }

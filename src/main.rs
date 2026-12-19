@@ -147,7 +147,7 @@ fn btn(id: u64, label: &str) -> Element {
         match id {
             10..=13 => 40.,
             15 | 16 | 41 | 40 | 14 | 42 | 43 => 88.,
-            100..=103 => 115.,
+            100..=107 => 115.,
             _ => 200.,
         },
     )))
@@ -264,6 +264,10 @@ struct Files {
     prefs: Settings,
     mode: u64,
     input: String,
+    /// The toolbar's path bar is a text input (`input`) instead of breadcrumbs.
+    editing_path: bool,
+    /// The path input was just opened and must be selected and focused.
+    path_fresh: bool,
     status: String,
     page: usize,
     clip: Vec<PathBuf>,
@@ -525,6 +529,10 @@ impl Files {
                 .map_or("Knave Files", |p| p.title.as_str()),
             self.dir.display()
         ));
+        if self.editing_path && !self.path_fresh && self.scene.focus() != Some(ElementId(109)) {
+            // The input lost focus since the last frame: give the crumbs back.
+            self.editing_path = false
+        }
         let (list, _, sort) = self.prefs();
         let mut root = vec![self.toolbar(ctx.inner_size()[0], list, sort)];
         self.places = vec![home(), home().join("Downloads"), "/".into()];
@@ -723,7 +731,6 @@ impl Files {
                 48 => "Destination already exists",
                 38 => "Undo tree · choose a state",
                 42 => "Commands",
-                44 => "Location",
                 _ => "Settings",
             };
             let mut fields = vec![text(70, prompt).class("heading")];
@@ -926,6 +933,9 @@ impl Files {
         )?;
         if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 51 | 52 | 53) {
             self.scene.set_focus(Some(ElementId(71)))?
+        } else if self.editing_path && self.path_fresh {
+            self.scene.set_focus(Some(ElementId(109)))?;
+            self.path_fresh = false
         }
         ctx.request_redraw();
         Ok(())
@@ -1001,20 +1011,21 @@ impl Files {
         f.persist(state().join("preferences.json"))?;
         Ok(())
     }
+    /// Go to the location typed into the path bar, resolving `~` and relative paths.
+    fn go_to(&mut self, s: &str) -> AppResult {
+        let p = if s == "~" {
+            home()
+        } else if let Some(rest) = s.strip_prefix("~/") {
+            home().join(rest)
+        } else {
+            self.dir.join(s)
+        };
+        self.open(p.canonicalize()?, true)
+    }
     fn submit(&mut self, ctx: &mut AppContext) -> AppResult {
         let mode = std::mem::take(&mut self.mode);
         let s = std::mem::take(&mut self.input);
         match mode {
-            44 => {
-                let p = if s == "~" {
-                    home()
-                } else if let Some(rest) = s.strip_prefix("~/") {
-                    home().join(rest)
-                } else {
-                    self.dir.join(s)
-                };
-                self.open(p.canonicalize()?, true)?
-            }
             15..=17 => {
                 let p = ops::child(&self.dir, &s)?;
                 let op = if mode == 17 {
@@ -1075,11 +1086,12 @@ impl Files {
                 | 41
                 | 43
                 | 44
+                | 108
                 | 73
                 | 74
                 | 83
                 | 84
-                | 100..=103
+                | 100..=107
                 | 500.. => {}
                 _ => return Ok(()),
             }
@@ -1126,6 +1138,7 @@ impl Files {
         }
         self.listing = None;
         self.mode = 0;
+        self.editing_path = false;
         self.input.clear();
         let paths = self.paths();
         let one = paths.first().cloned().unwrap_or_else(|| self.dir.clone());
@@ -1149,7 +1162,12 @@ impl Files {
                 }
             }
             13 => self.read()?,
-            14..=17 | 24 | 31 | 32 | 42 | 44 => {
+            44 | 108 => {
+                self.editing_path = true;
+                self.path_fresh = true;
+                self.input = self.dir.display().to_string();
+            }
+            14..=17 | 24 | 31 | 32 | 42 => {
                 if id == 17 && paths.len() != 1 {
                     return Err("Select one item".into());
                 }
@@ -1159,7 +1177,6 @@ impl Files {
                 self.mode = id;
                 self.input = match id {
                     17 => name(&one),
-                    44 => self.dir.display().to_string(),
                     _ => String::new(),
                 }
             }
@@ -1340,7 +1357,7 @@ impl Files {
                     self.page += 1
                 }
             }
-            100..=103 => {
+            100..=107 => {
                 if let Some(p) = self.dir.ancestors().nth((id - 100) as usize) {
                     self.open(p.to_owned(), true)?
                 }
@@ -1537,7 +1554,22 @@ impl Application for Files {
         self.render(ctx)
     }
     fn action(&mut self, a: Action, ctx: &mut AppContext) -> AppResult {
+        if self.editing_path
+            && self.scene.focus() != Some(ElementId(109))
+            && !matches!(&a, Action::Submitted(ElementId(109), _))
+        {
+            // Anything that happens after the path input lost focus cancels the edit.
+            self.editing_path = false;
+            self.render(ctx)?
+        }
         match a {
+            Action::Submitted(ElementId(109), s) => {
+                match self.go_to(&s) {
+                    Ok(()) => self.editing_path = false,
+                    Err(e) => self.status = e.to_string(),
+                }
+                self.render(ctx)?
+            }
             Action::TextChanged(ElementId(96), s)
             | Action::Cut {
                 id: ElementId(96),
@@ -1814,6 +1846,21 @@ impl Application for Files {
             self.render(ctx)?;
             return Ok(true);
         }
+        if self.editing_path {
+            if self.scene.focus() != Some(ElementId(109)) {
+                self.editing_path = false;
+                self.render(ctx)?
+            } else {
+                if e.key == Escape {
+                    self.editing_path = false;
+                    self.render(ctx)?;
+                    self.scene.set_focus(None)?;
+                    return Ok(true);
+                }
+                // Typing, Enter and the clipboard belong to the path input.
+                return Ok(false);
+            }
+        }
         if self.picker.is_some() && self.mode == 0 {
             if e.key == Escape {
                 ctx.close();
@@ -1945,6 +1992,8 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
             .unwrap_or_default(),
         mode: 0,
         input: String::new(),
+        editing_path: false,
+        path_fresh: false,
         status: String::new(),
         page: 0,
         clip: vec![],

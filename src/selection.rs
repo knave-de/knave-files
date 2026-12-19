@@ -48,7 +48,7 @@ impl Files {
                 .get((target - 1000) as usize)
                 .map(|e| e.path.clone()),
             500..=999 => self.places.get((target - 500) as usize).cloned(),
-            100..=103 => self
+            100..=107 => self
                 .dir
                 .ancestors()
                 .nth((target - 100) as usize)
