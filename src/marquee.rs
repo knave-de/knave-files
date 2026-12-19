@@ -143,7 +143,11 @@ impl Files {
     pub fn marquee_pointer(&mut self, input: &Input, ctx: &mut AppContext) -> AppResult<bool> {
         match *input {
             Input::PointerDown(p) => {
-                if self.mode != 0 || self.preview.is_some() || self.scene.capture().is_some() {
+                if self.mode != 0
+                    || self.preview.is_some()
+                    || self.properties.is_some()
+                    || self.scene.capture().is_some()
+                {
                     return Ok(false);
                 }
                 let Some(view) = self.scene.bounds(ElementId(80)) else {
