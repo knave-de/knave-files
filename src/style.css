@@ -49,3 +49,9 @@
 .history-current { color: var(--accent); text-align: left; font-weight: 600; padding: 12px 14px; }
 .transfer-row { padding: 4px 16px; background-color: var(--surface-raised); gap: 12px; }
 .choice-list { padding: 6px 16px; gap: 4px; }
+.findbar { background-color: var(--surface-raised); padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.segmented { background-color: var(--surface-sunken); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+.chip, .chip-on { border: 0px solid transparent; border-radius: 6px; padding: 3px 10px; font-size: 13px; }
+.chip { background-color: transparent; color: var(--text-secondary); }
+.chip:hover { background-color: var(--surface-selected); }
+.chip-on { background-color: var(--accent); color: var(--surface); font-weight: 600; }
