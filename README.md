@@ -69,7 +69,7 @@ scripts/test-pointer.sh
 scripts/test-window-drag.sh  # requires Knave, Xvfb and xdotool
 ```
 
-Nightly and tagged builds use Knave's shared app workflows. The package is disabled for crates.io publication.
+Tagged builds use Knave's shared app workflow; nightly builds come from the coordinated nightly in knave-de/knave. The package is disabled for crates.io publication.
 
 ## Current limits
 
