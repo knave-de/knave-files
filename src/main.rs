@@ -3,6 +3,7 @@ mod clipboard;
 mod conflict;
 mod design;
 mod desktop;
+mod findbar;
 mod ops;
 mod palette;
 mod picker;
@@ -250,6 +251,7 @@ struct Files {
     picker: Option<picker::Picker>,
     save_name: String,
     search: Option<Search>,
+    bar: Option<findbar::Bar>,
     pending: Vec<Op>,
     conflict: Option<conflict::Conflict>,
     scene: Scene,
@@ -333,6 +335,7 @@ impl Files {
     fn arrange(&mut self, keep: bool) {
         let (_, hidden, sort) = self.prefs();
         let matcher = picker::Matcher::new(self.picker.as_ref());
+        let needle = self.bar.as_ref().and_then(findbar::Bar::needle);
         let mut items = self
             .listings
             .get(&self.dir)
@@ -341,6 +344,11 @@ impl Files {
             .iter()
             .filter(|e| hidden || !name(&e.path).starts_with('.'))
             .filter(|e| matcher.as_ref().is_none_or(|m| m.accepts(e)))
+            .filter(|e| {
+                needle
+                    .as_ref()
+                    .is_none_or(|n| findbar::matches(&name(&e.path), n))
+            })
             .cloned()
             .collect::<Vec<_>>();
         items.sort_by_cached_key(|e| (!e.folder, name(&e.path).to_lowercase()));
@@ -450,8 +458,16 @@ impl Files {
             Command::new("gio").arg("open").arg(p).spawn()?;
             return Ok(());
         }
+        // A filter or search belongs to the folder it was started in.
+        let had_bar = self.bar.is_some();
+        let same = p == self.dir;
+        self.close_bar(false);
         let prev = std::mem::replace(&mut self.dir, p);
-        if let Err(e) = self.read() {
+        let read = self.read();
+        if had_bar && (same || read.is_err()) {
+            self.arrange(true)
+        }
+        if let Err(e) = read {
             self.dir = prev;
             return Err(e);
         }
@@ -714,12 +730,10 @@ impl Files {
                 18 => "Properties",
                 51 => "Trash",
                 52 => "Volumes",
-                14 => "Find names",
                 15 => "New folder",
                 16 => "New file",
                 17 => "Rename",
                 24 => "Permanently delete selection? Type DELETE",
-                31 => "Find text",
                 48 => "Destination already exists",
                 38 => "Undo tree · choose a state",
                 42 => "Commands",
@@ -866,6 +880,9 @@ impl Files {
                 ..Default::default()
             })
         }
+        if self.mode == 0 {
+            viewport = self.with_find_bar(viewport)?;
+        }
         body.push(viewport);
         root.push(panel(81, Flow::Row, body).layout(Layout {
             flow: Flow::Row,
@@ -926,6 +943,11 @@ impl Files {
         )?;
         if !matches!(self.mode, 0 | 18 | 32 | 38 | 48 | 51 | 52 | 53) {
             self.scene.set_focus(Some(ElementId(71)))?
+        } else if self.mode == 0
+            && let Some(bar) = &mut self.bar
+            && std::mem::take(&mut bar.focus)
+        {
+            self.scene.set_focus(Some(ElementId(findbar::INPUT)))?
         }
         ctx.request_redraw();
         Ok(())
@@ -1029,31 +1051,15 @@ impl Files {
                 Job::Run(self.paths().into_iter().map(Op::Delete).collect()),
                 ctx,
             )?,
-            14 | 31 => {
-                let (tx, rx) = mpsc::channel();
-                let dir = self.dir.clone();
-                let hidden = self.prefs().1;
-                let wake = ctx.wake_handle();
-                let cancel = Arc::new(AtomicBool::new(false));
-                self.reset();
-                self.search = Some(Search {
-                    rx,
-                    cancel: cancel.clone(),
-                    query: s.clone(),
-                });
-                self.status = "Searching…".into();
-                std::thread::spawn(move || {
-                    let _ = tx.send(search::find(&dir, &s, mode == 31, hidden, &cancel));
-                    if let Some(w) = wake {
-                        w.wake();
-                    }
-                });
-            }
             _ => {}
         }
         Ok(())
     }
     fn command(&mut self, id: u64, ctx: &mut AppContext) -> AppResult {
+        if findbar::owns(id) {
+            self.bar_command(id, ctx);
+            return Ok(());
+        }
         self.status.clear();
         if self.picker.is_some() {
             match id {
@@ -1148,8 +1154,23 @@ impl Files {
                     self.open(p.to_owned(), true)?
                 }
             }
-            13 => self.read()?,
-            14..=17 | 24 | 31 | 32 | 42 | 44 => {
+            13 => {
+                if let Some(bar) = &mut self.bar {
+                    bar.searched = None
+                }
+                self.read()?
+            }
+            14 | 31 => {
+                self.open_bar(if id == 14 {
+                    findbar::Kind::Names
+                } else {
+                    findbar::Kind::Contents
+                });
+                if let Some(bar) = &mut self.bar {
+                    bar.focus = true
+                }
+            }
+            15..=17 | 24 | 32 | 42 | 44 => {
                 if id == 17 && paths.len() != 1 {
                     return Err("Select one item".into());
                 }
@@ -1325,7 +1346,8 @@ impl Files {
             }
             43 => {
                 if let Some(s) = self.search.take() {
-                    s.cancel.store(true, Ordering::Relaxed)
+                    s.cancel.store(true, Ordering::Relaxed);
+                    self.status = "Search cancelled".into()
                 }
             }
             57 => self.command(27, ctx)?,
@@ -1617,6 +1639,19 @@ impl Application for Files {
                 }
             }
             Action::Activated(ElementId(id)) => self.dispatch(id, ctx)?,
+            Action::TextChanged(ElementId(findbar::INPUT), s)
+            | Action::Cut {
+                id: ElementId(findbar::INPUT),
+                text: s,
+                ..
+            } => {
+                self.bar_text(s);
+                self.render(ctx)?
+            }
+            Action::Submitted(ElementId(findbar::INPUT), s) => {
+                self.bar_submit(s, ctx);
+                self.render(ctx)?
+            }
             Action::TextChanged(_, s) | Action::Cut { text: s, .. } => {
                 self.input = s;
                 if self.mode == 42 {
@@ -1698,7 +1733,10 @@ impl Application for Files {
                     self.items = items;
                     self.filtered = true;
                     self.reset();
-                    self.status = format!("Results for {query} · F5 to clear")
+                    self.status.clear();
+                    if let Some(bar) = &mut self.bar {
+                        bar.searched = Some(query)
+                    }
                 }
                 Err(e) => self.status = e.to_string(),
             }
@@ -1814,6 +1852,30 @@ impl Application for Files {
             self.render(ctx)?;
             return Ok(true);
         }
+        if self.mode == 0 && self.bar.is_some() && e.key == Escape {
+            if !e.repeat {
+                self.close_bar(true);
+                self.render(ctx)?
+            }
+            return Ok(true);
+        }
+        if self.mode == 0
+            && !e.modifiers.control
+            && !e.modifiers.alt
+            && !e.modifiers.logo
+            && !matches!(e.key, Space)
+            && let Some(typed) = findbar::typed(e.text.as_deref())
+            && !self
+                .scene
+                .focus()
+                .and_then(|id| self.scene.widget(id))
+                .is_some_and(|w| matches!(w, Widget::TextInput(_)))
+        {
+            // Typing in the file view filters the folder, like Nautilus.
+            self.bar_type(typed);
+            self.render(ctx)?;
+            return Ok(true);
+        }
         if self.picker.is_some() && self.mode == 0 {
             if e.key == Escape {
                 ctx.close();
@@ -1875,16 +1937,16 @@ impl Application for Files {
                     self.render(ctx)?;
                     return Ok(true);
                 }
-                Left | Right | Up | Down | Character('h' | 'j' | 'k' | 'l') => {
+                Left | Right | Up | Down => {
                     let step = if self.prefs().0 {
                         1
                     } else {
                         self.columns as isize
                     };
                     let delta = match e.key {
-                        Left | Character('h') => -1,
-                        Right | Character('l') => 1,
-                        Up | Character('k') => -step,
+                        Left => -1,
+                        Right => 1,
+                        Up => -step,
                         _ => step,
                     };
                     if !self.items.is_empty() {
@@ -1928,6 +1990,7 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         picker,
         save_name,
         search: None,
+        bar: None,
         pending: vec![],
         conflict: None,
         scene,
