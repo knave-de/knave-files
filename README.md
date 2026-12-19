@@ -1,0 +1,64 @@
+# Knave Files
+
+A Rust file manager for Knave, built with knave-ui and knave-app. Version 0.0.1 is in development.
+
+```sh
+cargo run --locked -- ~/Downloads
+scripts/install.sh --user
+```
+
+Use `scripts/install.sh --system` for a system installation. The launcher handles directories. Installation preserves your current default file manager and portal preferences.
+
+Files reads cached FreeDesktop thumbnails in the background. Files uses GIO and GVfs for opening files, trash and volumes, util-linux for device discovery, ripgrep for content search, and wl-clipboard for reading file offers on Wayland. Set `TERMINAL` to a terminal executable, or install Kitty.
+
+## Controls
+
+| Action | Shortcut |
+| --- | --- |
+| Actions and command search | Ctrl+K |
+| Edit location, search names, show hidden files | Ctrl+L, Ctrl+F, Ctrl+H |
+| Back, forward, up | Ctrl+Left, Ctrl+Right, Backspace |
+| Move selection, extend selection | Arrows or hjkl, hold Shift to extend |
+| Open, rename, properties | Enter, F2, Ctrl+I |
+| Create a folder, launch terminal | Ctrl+N, Ctrl+grave |
+| Bookmark, pin | Ctrl+D, Ctrl+Shift+D |
+| Copy, cut, paste, copy path | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Shift+C |
+| Trash, permanent deletion with confirmation | Delete, Shift+Delete |
+| Undo, redo, refresh | Ctrl+Z, Ctrl+Y, F5 |
+
+Use Settings for global defaults. Changes to view, sorting and hidden files in a folder override those defaults independently. Preferences and shared operation history live under `$XDG_STATE_HOME/knave-files` or `~/.local/state/knave-files`.
+
+## Desktop integration
+
+Files follows the desktop Settings portal and uses OpenURI for Open With. An optional FileChooser backend runs alongside xdg-desktop-portal-knave. Once the backend descriptor is installed in the broker's portal search path, select it by adding this line under the existing `[preferred]` section of your desktop's portals.conf and starting a new session.
+
+```ini
+org.freedesktop.impl.portal.FileChooser=knavefiles
+```
+
+The chooser handles local open, save and multi-file save requests. It supports custom accept labels, filename patterns and MIME filters using the desktop globs2 database. MIME matching is based on filenames. Apps can request checkboxes and dropdown menus and receive the selected values. On X11, dialogs use the caller’s transient and modal hints. On Wayland, parent attachment requires xdg-foreign. The chooser opens independently when the compositor lacks that protocol.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+scripts/smoke.sh
+scripts/test-history.sh
+scripts/test-trash.sh
+scripts/test-transfers.sh
+scripts/test-portal.sh
+scripts/test-pointer.sh
+scripts/test-window-drag.sh  # requires Knave, Xvfb and xdotool
+```
+
+Nightly and tagged builds use Knave's shared app workflows. The package is disabled for crates.io publication.
+
+## Current limits
+
+Paste resolves conflicts per item. Merging preserves unrelated files. Replacing a regular file makes the batch irreversible. Cross-filesystem moves verify the staged copy before retiring the source. Trash and Restore support undo and redo for verifiable local files. Files reads home Trash metadata directly and uses GIO for other volumes. Permanent deletion forms an undo boundary. History retains up to 20 nodes and lets you switch between retained branches. A failed traversal stops at the last recorded step. Resolve the conflict and select the destination again to resume. A crash during a filesystem mutation archives the uncertain history at the next operation. Check both paths before retrying.
+
+Each window accepts up to three jobs with separate progress and cancellation controls. Copy batches stage concurrently. Files serializes publication, moves, deletes and history changes to preserve undo order. Search runs in the background. Internal drag and incoming drops are available. Ctrl-click toggles items and Shift-click selects a range. Dragging within a filesystem moves by default. Ctrl copies, Shift moves, and Ctrl+Shift creates links. Wayland drags between Files windows follow the same rules. Other applications receive a copy offer via text/uri-list. Select a file and press Space for Quick View. Space or Escape returns to the folder. Images up to 32 MiB and text excerpts up to 8 KiB are supported. PDF first-page previews use pdftoppm from Poppler and prlimit from util-linux.
+
+[MIT license](LICENSE)
