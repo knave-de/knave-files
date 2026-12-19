@@ -608,96 +608,194 @@ impl History {
         Ok(route)
     }
 }
-pub fn branches(dir: &Path) -> Result<Vec<(u64, String, bool, bool)>> {
+/// How a history state relates to where the user is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The state the files are in.
+    Current,
+    /// The current state was interrupted part-way; choosing it finishes the job.
+    Resume,
+    /// A route to it exists and every step on the way can be reversed.
+    Reachable,
+    /// No safe route leads here from the current state.
+    Locked,
+    /// The state itself holds a step that cannot be reversed.
+    Boundary,
+}
+/// One state of the undo history, with everything a view needs and nothing preformatted
+/// beyond short labels.
+#[derive(Clone, Debug)]
+pub struct StateNode {
+    pub id: u64,
+    pub parent: u64,
+    /// Short verb of the first step ("Trash"); empty for the starting state.
+    pub verb: &'static str,
+    /// File name the first step acted on.
+    pub file: String,
+    /// First step as "Move a → b", for sentences.
+    pub summary: String,
+    pub steps: usize,
+    /// Seconds since the Unix epoch; zero for the starting state.
+    pub time: u64,
+    pub reach: Reach,
+    /// Every step with its full paths.
+    pub details: Vec<String>,
+}
+impl StateNode {
+    /// Row text: verb and file, with how many more steps the state holds.
+    pub fn label(&self) -> String {
+        if self.id == 0 {
+            return "Starting state".into();
+        }
+        let more = match self.steps {
+            0 | 1 => String::new(),
+            n => format!(" +{} more", n - 1),
+        };
+        format!("{} {}{more}", self.verb, self.file)
+    }
+    /// The state as it reads in a sentence, e.g. "Trash a.pdf +2 more".
+    pub fn sentence(&self) -> String {
+        match self.steps {
+            0 => "Starting state".into(),
+            1 => self.summary.clone(),
+            n => format!("{} +{} more", self.summary, n - 1),
+        }
+    }
+}
+/// The whole undo history in display order: the starting state first, then every
+/// state after its parent, siblings in the order they were made.
+#[derive(Clone, Debug, Default)]
+pub struct HistoryTree {
+    pub nodes: Vec<StateNode>,
+    pub current: u64,
+    /// The current state was interrupted part-way through its steps.
+    pub partial: bool,
+}
+impl HistoryTree {
+    pub fn get(&self, id: u64) -> Option<&StateNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+}
+/// The undo history stored in `dir`, as a tree. Empty when nothing has been done yet.
+pub fn history_tree(dir: &Path) -> Result<HistoryTree> {
     let h: History = match fs::read(dir.join("history.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HistoryTree::default()),
         Err(e) => return Err(e),
     };
-    let mut rows = vec![];
-    let mut nodes = h
-        .nodes
-        .iter()
-        .map(|n| Ok((h.ancestry(n.id)?, n)))
-        .collect::<Result<Vec<_>>>()?;
-    nodes.sort_by(|a, b| a.0.cmp(&b.0));
-    for (path, n) in nodes {
-        let reachable = h.route(n.id).is_ok_and(|r| !r.is_empty());
-        let safe = n.steps.iter().all(|(_, s)| s.is_some());
-        let tag = if n.id == h.current && h.partial() {
-            "Resume"
-        } else if n.id == h.current {
-            "Current"
-        } else if !safe {
-            "Boundary"
-        } else if !reachable {
-            "Locked"
-        } else if n.parent == h.current {
-            "Redo"
-        } else {
-            "History"
-        };
-        let time = chrono::DateTime::from_timestamp(n.time as i64, 0)
-            .map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%b %e %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default();
-        let first = &n
-            .steps
-            .first()
-            .ok_or_else(|| io::Error::other("Empty history state"))?
-            .0;
-        let op = match first {
-            Op::Replace(..) => "Replace",
-            Op::RemoveEmpty(..) => "Merge",
-            Op::Move(..) => "Move",
-            Op::Copy(..) => "Copy",
-            Op::Create(..) => "Create",
-            Op::Trash(..) => "Trash",
-            Op::Restore(..) => "Restore",
-            Op::Delete(..) => "Delete",
-            Op::Link(..) => "Link",
-        };
-        let indent = "  ".repeat(path.len().saturating_sub(1).min(6));
-        let file = first
-            .dest()
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let more = if n.steps.len() > 1 {
-            format!(" +{}", n.steps.len() - 1)
-        } else {
-            String::new()
-        };
-        rows.push((
-            n.id,
-            format!(
-                "{indent}#{id}  {tag} · {time} · {op} {file}{more}",
-                id = n.id
-            ),
-            reachable,
-            n.id == h.current,
-        ));
+    h.tree()
+}
+impl Op {
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::Replace(..) => "Replace",
+            Self::RemoveEmpty(..) => "Merge",
+            Self::Move(..) => "Move",
+            Self::Copy(..) => "Copy",
+            Self::Create(..) => "Create",
+            Self::Trash(..) => "Trash",
+            Self::Restore(..) => "Restore",
+            Self::Delete(..) => "Delete",
+            Self::Link(..) => "Link",
+        }
     }
-    if !rows.is_empty() {
-        rows.insert(
-            0,
-            (
-                0,
-                if h.current == 0 {
-                    "Current · Starting state"
+    /// "Move a → b" with bare names, or the folder when the name stays the same.
+    fn summary(&self) -> String {
+        let from = match self {
+            Self::Replace(a, ..) | Self::Move(a, _) | Self::Copy(a, _) | Self::Link(a, _) => {
+                Some(a)
+            }
+            _ => None,
+        };
+        let to = self.dest();
+        match from {
+            Some(a) if crate::name(a) != crate::name(to) => {
+                format!("{} {} → {}", self.verb(), crate::name(a), crate::name(to))
+            }
+            Some(_) => format!(
+                "{} {} → {}/",
+                self.verb(),
+                crate::name(to),
+                to.parent().map_or(String::new(), crate::name)
+            ),
+            None => format!("{} {}", self.verb(), crate::name(to)),
+        }
+    }
+    /// The step with full paths, for tooltips.
+    fn detail(&self) -> String {
+        match self {
+            Self::Replace(a, b, ..) => format!("Replace {} with {}", b.display(), a.display()),
+            Self::Move(a, b) | Self::Copy(a, b) => {
+                format!("{} {} → {}", self.verb(), a.display(), b.display())
+            }
+            Self::Link(a, b) => format!("Link {} → {}", b.display(), a.display()),
+            _ => format!("{} {}", self.verb(), self.dest().display()),
+        }
+    }
+}
+impl History {
+    fn tree(&self) -> Result<HistoryTree> {
+        let mut nodes = self
+            .nodes
+            .iter()
+            .map(|n| Ok((self.ancestry(n.id)?, n)))
+            .collect::<Result<Vec<_>>>()?;
+        // Ancestries sort parents before children and siblings by id.
+        nodes.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut tree = HistoryTree {
+            nodes: vec![],
+            current: self.current,
+            partial: self.partial(),
+        };
+        if nodes.is_empty() {
+            return Ok(tree);
+        }
+        tree.nodes.push(StateNode {
+            id: 0,
+            parent: 0,
+            verb: "",
+            file: String::new(),
+            summary: String::new(),
+            steps: 0,
+            time: 0,
+            reach: if self.current == 0 {
+                Reach::Current
+            } else if self.route(0).is_ok() {
+                Reach::Reachable
+            } else {
+                Reach::Locked
+            },
+            details: vec![],
+        });
+        for (_, n) in nodes {
+            let reach = if n.id == self.current {
+                if self.partial() {
+                    Reach::Resume
                 } else {
-                    "Starting state"
+                    Reach::Current
                 }
-                .into(),
-                h.current != 0 && h.route(0).is_ok(),
-                h.current == 0,
-            ),
-        );
+            } else if n.steps.iter().any(|(_, s)| s.is_none()) {
+                Reach::Boundary
+            } else if self.route(n.id).is_ok_and(|r| !r.is_empty()) {
+                Reach::Reachable
+            } else {
+                Reach::Locked
+            };
+            let first = n.steps.first().map(|(op, _)| op);
+            tree.nodes.push(StateNode {
+                id: n.id,
+                parent: n.parent,
+                verb: first.map_or("Empty", Op::verb),
+                file: first.map_or(String::new(), |op| crate::name(op.dest())),
+                summary: first.map_or("Empty state".into(), Op::summary),
+                steps: n.steps.len(),
+                time: n.time,
+                reach,
+                details: n.steps.iter().map(|(op, _)| op.detail()).collect(),
+            });
+        }
+        Ok(tree)
     }
-    Ok(rows)
 }
 impl History {
     fn persist(&self, dir: &Path) -> Result<()> {
@@ -1134,7 +1232,7 @@ mod tests {
             run(Job::Run(vec![Op::Create(p.clone(), false)])).unwrap();
             run(Job::Undo).unwrap();
         }
-        assert_eq!(branches(d).unwrap().len(), 3);
+        assert_eq!(history_tree(d).unwrap().nodes.len(), 3);
         run(Job::Branch(1)).unwrap();
         assert!(a.exists() && !b.exists());
     }
@@ -1156,10 +1254,11 @@ mod tests {
         assert!(d.join("common").exists() && d.join("left").exists());
         assert!(!d.join("right").exists() && !d.join("other").exists());
         assert!(
-            branches(d)
+            history_tree(d)
                 .unwrap()
+                .nodes
                 .iter()
-                .any(|(id, label, _, _)| *id == 2 && label.contains("Current"))
+                .any(|n| n.id == 2 && n.reach == Reach::Current)
         );
         fs::remove_file(d.join("leaf")).unwrap();
         run(Job::Branch(3)).unwrap();
@@ -1233,10 +1332,11 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            branches(d.path())
+            history_tree(d.path())
                 .unwrap()
+                .nodes
                 .iter()
-                .filter(|r| r.0 != 0)
+                .filter(|n| n.id != 0)
                 .count(),
             20
         );
@@ -1298,10 +1398,11 @@ mod tests {
         go(&hist, Job::Redo).unwrap();
         assert_eq!(fs::read(dst.join("top")).unwrap(), b"top");
         assert!(
-            branches(&hist)
+            history_tree(&hist)
                 .unwrap()
+                .nodes
                 .iter()
-                .all(|r| !r.1.starts_with("Boundary"))
+                .all(|n| n.reach != Reach::Boundary)
         );
     }
     #[test]

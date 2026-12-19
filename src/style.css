@@ -46,9 +46,6 @@
 .palette-head, .palette-foot { background-color: transparent; border-radius: 0px; }
 .highlight, .highlight:selected { background-color: var(--surface-selected); }
 .context { padding: 0px; border: 0px solid transparent; }
-.settings-group { padding: 16px; gap: 9px; background-color: var(--surface-raised); border-radius: 10px; }
-.device-row { text-align: left; padding: 10px 14px; }
-.history-current { color: var(--accent); text-align: left; font-weight: 600; padding: 12px 14px; }
 .transfer-row { padding: 4px 16px; background-color: var(--surface-raised); gap: 12px; }
 .choice-list { padding: 6px 16px; gap: 4px; }
 .findbar { background-color: var(--surface-raised); padding: 6px 12px; border-bottom: 1px solid var(--border); }
@@ -62,3 +59,16 @@
 .rename-grid, .rename-list { background-color: var(--surface-raised); padding: 2px 6px; font-size: 14px; border-radius: 6px; border: 1px solid var(--accent); }
 .rename-grid { text-align: center; }
 .rename-list { text-align: left; }
+.scrim, .scrim:hover, .scrim:focus { background-color: var(--surface-overlay); border: 0px solid transparent; border-radius: 0px; outline-width: 0px; outline-color: transparent; }
+.hrow { background-color: transparent; border: 0px solid transparent; border-radius: 6px; padding: 0px 8px 0px 2px; }
+.hrow:hover { background-color: var(--surface-hover); }
+.target, .target:hover { background-color: var(--warning-surface); }
+.dim { opacity: 0.5; }
+.hname, .hnow { font-size: 14px; text-align: left; }
+.hnow { font-weight: 600; color: var(--accent); }
+.when { font-size: 12px; color: var(--text-secondary); text-align: right; }
+.guide { background-color: var(--border-strong); border: 0px solid transparent; border-radius: 0px; }
+.dot { background-color: var(--surface-raised); border: 1px solid var(--text-secondary); border-radius: 5px; }
+.dot-now { background-color: var(--accent); border: 0px solid transparent; border-radius: 6px; }
+.warn { background-color: var(--warning-surface); border: 1px solid var(--warning); border-radius: 8px; padding: 10px 12px; }
+.warn-text { font-size: 14px; color: var(--text); }
