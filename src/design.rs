@@ -34,6 +34,7 @@ pub fn glyph(id: u64, key: &str, color: &str, px: f32) -> Element {
         "Hidden" => "M2 12q10-16 20 0-10 16-20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
         "Back" => "M15 5l-7 7 7 7",
         "Forward" => "M9 5l7 7-7 7",
+        "Chevron" => "M9 6l6 6-6 6",
         "Up" => "M5 11l7-7 7 7M12 4v16",
         "Refresh" => "M20 10a8 8 0 1 0 -1 7M20 4v6h-6",
         "Search" => "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
@@ -144,6 +145,128 @@ impl Files {
         };
         button
     }
+    /// Muted ink for separators and secondary text.
+    fn muted(&self) -> &'static str {
+        if self.scene.theme() == Theme::Light {
+            "#7a8796"
+        } else {
+            "#8d9db0"
+        }
+    }
+    /// The location box turned into a text input, prefilled and selected on its first frame.
+    fn path_input(&self, avail: f32) -> Element {
+        let Ok(mut edit) = TextEdit::new(&self.input) else {
+            return self.crumb_bar(avail);
+        };
+        if self.path_fresh {
+            edit.select_all();
+        }
+        Element::new(109, Widget::TextInput(edit))
+            .class("path-edit")
+            .tooltip("Enter to go · Esc to cancel")
+            .layout(Layout {
+                width: Length::Fill,
+                height: Length::Px(36.),
+                ..Default::default()
+            })
+    }
+    /// Breadcrumbs for the current folder: the folder itself plus as many of its nearest
+    /// parents as fit in `avail` pixels, with the rest collapsed into a leading `…`.
+    fn crumb_bar(&self, avail: f32) -> Element {
+        const MAX: usize = 8;
+        const SEP: f32 = 14.;
+        const GAP: f32 = 2.;
+        const FILLER: f32 = 44.;
+        const ELLIPSIS: f32 = 30.;
+        let estimate = |n: &str, bold: bool| {
+            let w: f32 = n
+                .chars()
+                .map(|c| match c {
+                    'i' | 'l' | 'j' | 't' | 'f' | 'r' | 'I' | '.' | ',' | ':' | ';' | '\''
+                    | '|' | '!' | '1' | ' ' => 4.2,
+                    'm' | 'w' | 'M' | 'W' | '@' => 11.8,
+                    c if c.is_uppercase() => 9.4,
+                    _ => 7.8,
+                })
+                .sum();
+            w * if bold { 1.08 } else { 1. } + 22.
+        };
+        let ancestors: Vec<&Path> = self.dir.ancestors().collect();
+        let label = |p: &Path| {
+            if p == home() {
+                "Home".to_owned()
+            } else {
+                name(p)
+            }
+        };
+        let room = avail - FILLER;
+        let current = label(ancestors[0]);
+        let current_w = estimate(&current, true).min(room).max(60.);
+        let mut used = current_w;
+        let mut shown = vec![(ancestors[0], current, current_w)];
+        for (i, p) in ancestors.iter().enumerate().take(MAX).skip(1) {
+            let n = label(p);
+            let w = estimate(&n, false).min(220.);
+            let reserve = if i + 1 < ancestors.len() {
+                ELLIPSIS + SEP + 2. * GAP
+            } else {
+                0.
+            };
+            if used + w + SEP + 2. * GAP + reserve > room {
+                break;
+            }
+            used += w + SEP + 2. * GAP;
+            shown.push((p, n, w));
+        }
+        let mut row = vec![];
+        let chevron = |i: usize| glyph(20140 + i as u64, "Chevron", self.muted(), SEP);
+        if shown.len() < ancestors.len() {
+            row.push(
+                btn(108, "…")
+                    .class("crumb")
+                    .tooltip(format!(
+                        "{}   (click to edit location)",
+                        ancestors[shown.len()].display()
+                    ))
+                    .layout(
+                        Layout::new()
+                            .width(Length::Px(ELLIPSIS))
+                            .height(Length::Px(30.)),
+                    ),
+            );
+            row.push(chevron(shown.len()));
+        }
+        for (i, (p, n, w)) in shown.iter().enumerate().rev() {
+            row.push(
+                btn(100 + i as u64, n)
+                    .class(if i == 0 { "current" } else { "crumb" })
+                    .text_wrap(knave_ui::TextWrap::None)
+                    .ellipsize(true)
+                    .tooltip(p.display().to_string())
+                    .layout(Layout::new().width(Length::Px(*w)).height(Length::Px(30.)))
+                    .drop_target(),
+            );
+            if i != 0 {
+                row.push(chevron(i))
+            }
+        }
+        row.push(
+            btn(44, "")
+                .class("filler")
+                .tooltip("Edit location   Ctrl+L")
+                .layout(Layout::new().width(Length::Fill).height(Length::Px(30.))),
+        );
+        panel(3, Flow::Row, row)
+            .layout(Layout {
+                flow: Flow::Row,
+                width: Length::Fill,
+                height: Length::Px(36.),
+                align: Align::Center,
+                gap: GAP,
+                ..Default::default()
+            })
+            .class("path")
+    }
     pub fn toolbar(&self, width: f32, list: bool, sort: usize) -> Element {
         let mut bar = vec![
             self.tool(10, "Back"),
@@ -151,56 +274,14 @@ impl Files {
             self.tool(12, "Up"),
             self.tool(13, "Refresh"),
         ];
-        let mut crumbs = vec![];
-        let mut space = width - 480.;
-        for (i, p) in self.dir.ancestors().take(4).enumerate() {
-            let n = if p == home() {
-                "Home".to_owned()
-            } else {
-                name(p)
-            };
-            let w = (n.chars().count() as f32 * 8.4 + 22.)
-                .min(156.)
-                .min(space.max(46.));
-            if i != 0 && space < 75. {
-                break;
-            }
-            if i != 0 {
-                crumbs.insert(
-                    0,
-                    text(140 + i as u64, "›")
-                        .class("muted")
-                        .layout(Layout::new().width(Length::Px(10.))),
-                )
-            }
-            crumbs.insert(
-                0,
-                btn(100 + i as u64, &n)
-                    .class(if i == 0 { "current" } else { "crumb" })
-                    .tooltip(p.display().to_string())
-                    .layout(Layout::new().width(Length::Px(w)).height(Length::Px(30.)))
-                    .drop_target(),
-            );
-            space -= w + 16.;
-        }
-        crumbs.push(
-            btn(44, "")
-                .class("crumb")
-                .tooltip("Edit location   Ctrl+L")
-                .layout(Layout::new().width(Length::Fill).height(Length::Px(30.))),
-        );
-        bar.push(
-            panel(3, Flow::Row, crumbs)
-                .layout(Layout {
-                    flow: Flow::Row,
-                    width: Length::Fill,
-                    height: Length::Px(36.),
-                    align: Align::Center,
-                    gap: 2.,
-                    ..Default::default()
-                })
-                .class("path"),
-        );
+        let tools = 8 + (self.picker.is_none() as usize) + (self.search.is_some() as usize);
+        // Window width minus bar padding, the tools with their gaps, and the box's own padding.
+        let avail = (width - 24. - tools as f32 * 38. - 14.).max(120.);
+        bar.push(if self.editing_path {
+            self.path_input(avail)
+        } else {
+            self.crumb_bar(avail)
+        });
         bar.extend([
             self.tool(14, "Search"),
             self.tool(15, "New folder"),
