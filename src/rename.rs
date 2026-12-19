@@ -5,7 +5,7 @@ use super::*;
 use knave_ui::Rect;
 
 /// The text field that replaces the name label of the item being renamed.
-pub const INPUT: u64 = 7_000_000_000;
+pub const INPUT: u64 = 7_600_000_000;
 const FOLDER: &str = "New Folder";
 const FILE: &str = "New File";
 

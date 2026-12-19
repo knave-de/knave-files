@@ -104,6 +104,7 @@ pub fn glyph(id: u64, key: &str, color: &str, px: f32) -> Element {
             "M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4h4v4H9zM14 10h4v4h-4zM6 16h4v4H6z"
         }
         "Cancel" => "M5 5l14 14M19 5 5 19",
+        "Pin" => "M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4M9 15l-4.5 4.5M14.5 4 20 9.5",
         _ => "M4 3h16v18l-8-6-8 6z",
     };
     let stroke = if key == "Actions" { 3.8 } else { 1.8 };
@@ -376,7 +377,7 @@ impl Files {
             .class("bar")
     }
     pub fn place(&self, id: u64, label: &str, active: bool) -> Element {
-        let icon = if id > 502 { "Bookmark" } else { label };
+        let icon = if id > 502 { "Pin" } else { label };
         self.place_icon(id, label, icon, active)
     }
     pub fn place_icon(&self, id: u64, label: &str, icon: &str, active: bool) -> Element {

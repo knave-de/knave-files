@@ -48,6 +48,8 @@ struct Settings {
     defaults: Pref,
     folders: HashMap<PathBuf, Pref>,
     pins: Vec<PathBuf>,
+    /// Bookmarks from older versions; they are folded into `pins` on load.
+    #[serde(default, skip_serializing)]
     marks: Vec<PathBuf>,
 }
 #[derive(Clone)]
@@ -146,6 +148,11 @@ fn state() -> PathBuf {
         .map_or_else(|| home().join(".local/state"), PathBuf::from)
         .join("knave-files")
 }
+/// Context menus on pinned sidebar rows: owner ids and their two choices.
+const PIN_MENU: u64 = 7_700_000_000;
+const PIN_MENU_END: u64 = PIN_MENU + 499;
+const PIN_OPEN: u64 = 1;
+const PIN_REMOVE: u64 = 2;
 /// Menu rows for command ids; `0` draws a separator between groups.
 fn menu(commands: &[u64]) -> Vec<MenuItem> {
     commands
@@ -218,7 +225,6 @@ const COMMANDS: &[(u64, &str)] = &[
     (17, "Rename\tF2"),
     (54, "Sort by name"),
     (29, "Toggle hidden files\tCtrl+H"),
-    (28, "Bookmark\tCtrl+D"),
     (18, "Properties\tCtrl+I"),
     (19, "Open terminal here\tCtrl+`"),
     (20, "Copy\tCtrl+C"),
@@ -228,7 +234,7 @@ const COMMANDS: &[(u64, &str)] = &[
     (24, "Delete permanently\tShift+Delete"),
     (25, "Undo\tCtrl+Z"),
     (26, "Redo\tCtrl+Y"),
-    (27, "Add to / remove from sidebar"),
+    (27, "Pin or unpin folder\tCtrl+D"),
     (30, "Reset folder"),
     (31, "Search contents"),
     (32, "View options"),
@@ -626,8 +632,7 @@ impl Files {
         let (list, _, sort) = self.prefs();
         let mut root = vec![self.toolbar(ctx.inner_size()[0], list, sort)];
         self.places = vec![home(), home().join("Downloads"), "/".into()];
-        self.places
-            .extend(self.prefs.pins.iter().chain(&self.prefs.marks).cloned());
+        self.places.extend(self.prefs.pins.iter().cloned());
         // Mounted devices are places too, listed in the Devices section.
         let saved_end = self.places.len();
         self.places
@@ -636,10 +641,7 @@ impl Files {
         for (i, p) in self.places.iter().take(saved_end.min(500)).enumerate() {
             if i == 2 {
                 if self.picker.is_none() {
-                    side.push(
-                        self.place(51, "Trash", trash)
-                            .drop_target(),
-                    )
+                    side.push(self.place(51, "Trash", trash).drop_target())
                 }
                 side.push(text(126, "Devices").class("section"));
             }
@@ -651,14 +653,22 @@ impl Files {
                 2 => "File system".into(),
                 _ => name(p),
             };
-            side.push(
-                self.place(
-                    500 + i as u64,
-                    &label,
-                    self.dir == *p && !self.in_trash(),
+            let mut row = self
+                .place(500 + i as u64, &label, self.dir == *p && !self.in_trash())
+                .drop_target();
+            if i >= 3 && self.picker.is_none() {
+                row = context(
+                    PIN_MENU + i as u64,
+                    vec![
+                        MenuItem::option(PIN_OPEN, "Open"),
+                        MenuItem::Separator,
+                        MenuItem::option(PIN_REMOVE, "Unpin"),
+                    ],
+                    row,
+                    36.,
                 )
-                .drop_target(),
-            );
+            }
+            side.push(row);
             if i == 2 {
                 side.extend(self.device_rows(saved_end))
             }
@@ -666,9 +676,9 @@ impl Files {
         if saved_end <= 3 {
             side.push(self.saved_heading());
         }
-        if self.picker.is_none() && self.prefs.pins.is_empty() && self.prefs.marks.is_empty() {
+        if self.picker.is_none() && self.prefs.pins.is_empty() {
             side.push(
-                text(57, "Drop folders here to keep them in the sidebar")
+                text(57, "Drop folders here to pin them")
                     .class("drop-hint")
                     .drop_target(),
             )
@@ -814,11 +824,7 @@ impl Files {
                         let pinned = self.prefs.pins.contains(&e.path);
                         items.push(MenuItem::option(
                             27,
-                            if pinned {
-                                "Remove from sidebar"
-                            } else {
-                                "Add to sidebar"
-                            },
+                            if pinned { "Unpin" } else { "Pin to sidebar" },
                         ));
                     }
                     items.extend(menu(&[0, 23, 24, 0, 18]));
@@ -996,9 +1002,9 @@ impl Files {
         ctx.request_redraw();
         Ok(())
     }
-    /// The "Saved" sidebar heading; dropping folders on it pins them.
+    /// The "Pinned" sidebar heading; dropping folders on it pins them.
     fn saved_heading(&self) -> Element {
-        let heading = text(127, "Saved").class("section");
+        let heading = text(127, "Pinned").class("section");
         if self.picker.is_none() {
             heading.drop_target()
         } else {
@@ -1328,16 +1334,14 @@ impl Files {
             23 => self.run(Job::Run(paths.into_iter().map(Op::Trash).collect()), ctx)?,
             25 => self.run(Job::Undo, ctx)?,
             26 => self.run(Job::Redo, ctx)?,
-            27 | 28 => {
-                let set = if id == 27 {
-                    &mut self.prefs.pins
-                } else {
-                    &mut self.prefs.marks
-                };
+            27 => {
+                let set = &mut self.prefs.pins;
                 if set.contains(&one) {
                     set.retain(|p| p != &one)
-                } else {
+                } else if one.is_dir() {
                     set.push(one)
+                } else {
+                    return Err("Only folders can be pinned".into());
                 }
                 self.save()?
             }
@@ -1670,6 +1674,20 @@ impl Application for Files {
                     && let Err(e) = self.unmount_device(k, ctx)
                 {
                     self.status = e.to_string()
+                }
+                self.render(ctx)?
+            }
+            Action::Selected(ElementId(owner @ PIN_MENU..=PIN_MENU_END), id) => {
+                let place = self.places.get((owner - PIN_MENU) as usize).cloned();
+                if let Some(place) = place {
+                    if id == PIN_REMOVE {
+                        self.prefs.pins.retain(|p| *p != place);
+                        if let Err(e) = self.save() {
+                            self.status = e.to_string()
+                        }
+                    } else if let Err(e) = self.open(place, true) {
+                        self.status = e.to_string()
+                    }
                 }
                 self.render(ctx)?
             }
@@ -2016,8 +2034,7 @@ impl Application for Files {
                     'z' | 'Z' if shift => 38,
                     'z' => 25,
                     'y' => 26,
-                    'd' if shift => 27,
-                    'd' => 28,
+                    'd' => 27,
                     'i' => 18,
                     '`' => 19,
                     _ => return Ok(false),
@@ -2107,10 +2124,19 @@ fn new_files(dir: PathBuf, picker: Option<picker::Picker>) -> AppResult<Files> {
         cursor: None,
         anchor: None,
         modifiers: KeyModifiers::default(),
-        prefs: fs::read(state().join("preferences.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default(),
+        prefs: {
+            let mut prefs: Settings = fs::read(state().join("preferences.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            // Bookmarks and pins were two lists; there is only "Pinned" now.
+            for mark in std::mem::take(&mut prefs.marks) {
+                if !prefs.pins.contains(&mark) {
+                    prefs.pins.push(mark)
+                }
+            }
+            prefs
+        },
         mode: 0,
         input: String::new(),
         editing_path: false,
@@ -2426,5 +2452,48 @@ mod perf {
             "resort       per change: {:.1} ms",
             t.elapsed().as_secs_f64() * 1000. / 3.
         );
+    }
+}
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+    fn scratch() -> tempfile::TempDir {
+        tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap()
+    }
+    #[test]
+    fn bookmarks_become_pins_and_a_pinned_row_can_be_unpinned() {
+        let state = scratch();
+        let root = scratch();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(
+            state.path().join("preferences.json"),
+            serde_json::json!({
+                "recent": [], "defaults": {}, "folders": {},
+                "pins": [a], "marks": [b, a],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        TEST_STATE.with(|s| *s.borrow_mut() = Some(state));
+        let mut app = new_files(root.path().to_owned(), None).unwrap();
+        assert_eq!(app.prefs.pins, vec![a.clone(), b.clone()]);
+        let mut ctx = AppContext::headless([1000., 670.], 1.0);
+        app.render(&mut ctx).unwrap();
+        assert!(matches!(
+            app.scene.widget(ElementId(127)),
+            Some(Widget::Text(t)) if t == "Pinned"
+        ));
+        // Places are Home, Downloads, File system, then the pins: "b" is the fifth.
+        assert_eq!(app.places[4], b);
+        app.action(
+            Action::Selected(ElementId(PIN_MENU + 4), PIN_REMOVE),
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(app.prefs.pins, vec![a]);
+        let saved = fs::read_to_string(super::state().join("preferences.json")).unwrap();
+        assert!(!saved.contains("marks"), "{saved}");
     }
 }

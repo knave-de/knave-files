@@ -315,7 +315,7 @@ mod tests {
             _ => None,
         };
         // Mounted volumes are places after Home, Downloads, File system and the saved ones.
-        let saved = 3 + app.prefs.pins.len() + app.prefs.marks.len();
+        let saved = 3 + app.prefs.pins.len();
         let mounted = 500 + saved as u64;
         assert_eq!(label(30001 + 2 * mounted).as_deref(), Some("STICK"));
         assert_eq!(app.places[saved], stick);
