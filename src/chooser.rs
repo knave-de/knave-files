@@ -15,6 +15,14 @@
 //! For `SaveFiles` the child is asked for a folder (`save` and `directory` both
 //! true, `files` holding the proposed names) and returns that single folder;
 //! the names are appended here.
+//!
+//! The backend is D-Bus activated and exits after [`IDLE_EXIT`] without calls.
+//! Children inherit this process's environment (`WAYLAND_DISPLAY`,
+//! `DCONF_PROFILE`, `XDG_CONFIG_DIRS`, ...), and several of those values belong
+//! to one login. A server that outlived its session would keep handing the next
+//! session's requests to children that cannot show a window, so it must not
+//! linger: the next call activates a fresh server with the current session's
+//! activation environment.
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -33,7 +41,7 @@ use std::{
     },
     task::{Context, Poll, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zbus::{
     blocking::connection::Builder,
@@ -50,6 +58,12 @@ const MAX_FILES: usize = 4096;
 const MAX_NAME: usize = 255;
 const MAX_TITLE: usize = 512;
 const POLL: Duration = Duration::from_millis(25);
+/// How long the backend stays up with no call in flight.
+const IDLE_EXIT: Duration = Duration::from_secs(60);
+const IDLE_POLL: Duration = Duration::from_secs(1);
+/// After releasing the name, how long to wait for calls the bus already routed
+/// here before they reach [`run`].
+const RELEASE_GRACE: Duration = Duration::from_secs(2);
 const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'/')
     .remove(b'-')
@@ -234,6 +248,45 @@ impl Drop for Slotted {
     }
 }
 
+/// Calls currently inside [`run`], valid or not.
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// When the backend last became idle; `None` until [`serve`] starts.
+static IDLE_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn mark_idle() {
+    *IDLE_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+/// Held for the whole of one call, so the server never exits under it.
+struct Busy;
+impl Busy {
+    fn enter() -> Self {
+        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        // Stamp first: a poller that sees zero calls also sees this time.
+        mark_idle();
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn expired(in_flight: usize, idle_since: Option<Instant>, now: Instant, limit: Duration) -> bool {
+    in_flight == 0 && idle_since.is_some_and(|since| now.saturating_duration_since(since) >= limit)
+}
+
+fn idle_expired() -> bool {
+    let since = *IDLE_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    expired(
+        IN_FLIGHT.load(Ordering::SeqCst),
+        since,
+        Instant::now(),
+        IDLE_EXIT,
+    )
+}
+
 struct Chooser;
 #[interface(name = "org.freedesktop.impl.portal.FileChooser")]
 impl Chooser {
@@ -284,6 +337,7 @@ async fn run(
     parent_window: String,
     options: HashMap<String, OwnedValue>,
 ) -> Answer {
+    let _busy = Busy::enter();
     if !handle.as_str().starts_with(REQUESTS) {
         return fail();
     }
@@ -670,15 +724,25 @@ fn build_request(
     Some(request)
 }
 
-/// Blocks forever serving the portal backend on the session bus.
+/// Serves the portal backend on the session bus until it has been idle for
+/// [`IDLE_EXIT`], then gives the name back to the bus and returns.
 pub fn serve() -> knave_app::AppResult {
-    let _connection = Builder::session()?
+    let connection = Builder::session()?
         .serve_at(PATH, Chooser)?
         .name(NAME)?
         .build()?;
-    loop {
-        thread::park();
+    mark_idle();
+    while !idle_expired() {
+        thread::sleep(IDLE_POLL);
     }
+    // From here the bus activates a new server for new calls. Finish the calls
+    // already routed to this one before exiting.
+    connection.release_name(NAME)?;
+    thread::sleep(RELEASE_GRACE);
+    while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
+        thread::sleep(IDLE_POLL);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -690,6 +754,24 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.try_to_owned().unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn idle_exit() {
+        let start = Instant::now();
+        let limit = Duration::from_secs(60);
+        let later = start + limit;
+        assert!(!expired(0, None, later, limit), "not serving yet");
+        assert!(!expired(0, Some(start), start, limit), "just went idle");
+        assert!(!expired(
+            0,
+            Some(start),
+            later - Duration::from_millis(1),
+            limit
+        ));
+        assert!(expired(0, Some(start), later, limit));
+        assert!(!expired(1, Some(start), later, limit), "dialog still open");
+        assert!(!expired(0, Some(later), start, limit), "clock behind stamp");
     }
 
     #[test]
