@@ -2082,7 +2082,8 @@ impl Application for Files {
                             self.page = i / PAGE;
                             self.render(ctx)?
                         }
-                        if self.mode == 0 && self.picker.is_none()
+                        if self.mode == 0
+                            && self.picker.is_none()
                             && let (Some(view), Some(item)) = (
                                 self.scene.bounds(ElementId(80)),
                                 self.scene.bounds(ElementId(1000 + i as u64)),
