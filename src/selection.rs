@@ -2,22 +2,51 @@ use super::*;
 use std::os::unix::fs::MetadataExt;
 
 impl Files {
+    /// Whether item `i` matches the picker's requested kind (file vs folder).
+    pub(crate) fn picker_matches(&self, i: usize) -> bool {
+        self.picker.as_ref().is_none_or(|p| {
+            self.items
+                .get(i)
+                .is_some_and(|item| item.folder == p.directory)
+        })
+    }
     pub fn select_index(&mut self, i: usize, extend: bool, toggle: bool) {
+        let picker_dir = self
+            .picker
+            .as_ref()
+            .filter(|p| p.multiple)
+            .map(|p| p.directory);
         if extend {
             let anchor = *self.anchor.get_or_insert(self.cursor.unwrap_or(i));
             if !toggle {
                 self.selected.clear()
+            } else if let Some(dir) = picker_dir {
+                self.selected
+                    .retain(|&j| self.items.get(j).is_some_and(|item| item.folder == dir));
             }
-            self.selected.extend(anchor.min(i)..=anchor.max(i));
+            let range = anchor.min(i)..=anchor.max(i);
+            if let Some(dir) = picker_dir {
+                self.selected.extend(
+                    range.filter(|&j| self.items.get(j).is_some_and(|item| item.folder == dir)),
+                );
+            } else {
+                self.selected.extend(range);
+            }
+        } else if toggle {
+            if let Some(dir) = picker_dir {
+                if !self.picker_matches(i) {
+                    return;
+                }
+                self.selected
+                    .retain(|&j| self.items.get(j).is_some_and(|item| item.folder == dir));
+            }
+            self.anchor = Some(i);
+            if !self.selected.insert(i) {
+                self.selected.remove(&i);
+            }
         } else {
             self.anchor = Some(i);
-            if toggle {
-                if !self.selected.insert(i) {
-                    self.selected.remove(&i);
-                }
-            } else {
-                self.selected = BTreeSet::from([i]);
-            }
+            self.selected = BTreeSet::from([i]);
         }
         self.cursor = Some(i);
     }

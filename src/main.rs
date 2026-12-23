@@ -1133,14 +1133,27 @@ impl Files {
                 }
                 95 => return self.accept(ctx, false),
                 98 if self.mode == 53 => return self.accept(ctx, true),
-                35 if self.paths().first().is_some_and(|p| !p.is_dir()) => {
+                35 => {
+                    let paths = self.paths();
+                    if paths.is_empty() {
+                        return Ok(());
+                    }
+                    let picker = self.picker.as_ref().unwrap();
+                    if paths.len() == 1 && paths[0].is_dir() {
+                        return self.open(paths.into_iter().next().unwrap(), true);
+                    }
+                    if picker.directory {
+                        if paths.len() > 1 && paths.iter().all(|p| p.is_dir()) {
+                            return self.accept(ctx, false);
+                        }
+                        return Ok(());
+                    }
                     return self.accept(ctx, false);
                 }
                 10..=15
                 | 29
                 | 31
                 | 33
-                | 35
                 | 40
                 | 41
                 | 43
@@ -1358,7 +1371,24 @@ impl Files {
             37 => desktop::open_with(&mut self.bus, &one)?,
             38 => self.open_undo(),
             51 => self.open_trash()?,
-            33 => self.selected = (0..self.items.len()).collect(),
+            33 => {
+                if let Some(picker) = &self.picker {
+                    if !picker.multiple {
+                        return Ok(());
+                    }
+                    self.selected = self
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| e.folder == picker.directory)
+                        .map(|(i, _)| i)
+                        .collect();
+                } else {
+                    self.selected = (0..self.items.len()).collect();
+                }
+                self.anchor = self.selected.first().copied();
+                self.cursor = self.selected.last().copied();
+            }
             35 => {
                 if !paths.is_empty() {
                     self.open(one, true)?
@@ -1398,24 +1428,32 @@ impl Files {
                     && (self.modifiers.control || self.modifiers.shift)
                 {
                     self.select_index(i, self.modifiers.shift, self.modifiers.control);
-                } else if let Some(picker) = &self.picker
-                    && !self.items[i].folder
-                {
-                    if picker.save {
-                        self.save_name = name(&self.items[i].path)
-                    }
-                    if picker.multiple {
-                        if !self.selected.insert(i) {
-                            self.selected.remove(&i);
-                        }
-                    } else {
-                        self.selected = BTreeSet::from([i]);
-                    }
-                    self.cursor = Some(i)
-                } else if self.selected.len() == 1 && self.selected.contains(&i) {
-                    self.open(self.items[i].path.clone(), true)?
                 } else {
-                    self.select_index(i, false, false)
+                    let already_only = self.selected.len() == 1 && self.selected.contains(&i);
+                    if let Some(picker) = &self.picker {
+                        if !self.items[i].folder {
+                            if picker.save {
+                                if !picker.files.is_empty() {
+                                    self.select_index(i, false, false);
+                                    return Ok(());
+                                }
+                                self.save_name = name(&self.items[i].path);
+                            } else if picker.directory {
+                                self.select_index(i, false, false);
+                                return Ok(());
+                            }
+                            if already_only {
+                                return self.accept(ctx, false);
+                            }
+                        } else if already_only {
+                            return self.open(self.items[i].path.clone(), true);
+                        }
+                        self.select_index(i, false, false);
+                    } else if already_only {
+                        self.open(self.items[i].path.clone(), true)?
+                    } else {
+                        self.select_index(i, false, false)
+                    }
                 }
             }
             _ => {}
@@ -1455,8 +1493,14 @@ impl Files {
                 return self.update_selection(previous, ctx);
             }
         }
+        let picker_item = self.picker.is_some()
+            && self.mode == 0
+            && (1000..1000 + self.items.len() as u64).contains(&id);
         if let Err(e) = self.command(id, ctx) {
             self.status = e.to_string()
+        }
+        if picker_item {
+            let _ = self.scene.set_focus(None);
         }
         self.render(ctx)
     }
@@ -2075,7 +2119,8 @@ impl Application for Files {
                             i.saturating_add_signed(delta).min(self.items.len() - 1)
                         });
                         let previous = self.selected.clone();
-                        self.select_index(i, shift, false);
+                        let extend = shift && self.picker.as_ref().is_none_or(|p| p.multiple);
+                        self.select_index(i, extend, false);
                         if self.page == i / PAGE && self.picker.is_none() && self.mode == 0 {
                             self.update_selection(previous, ctx)?
                         } else {
