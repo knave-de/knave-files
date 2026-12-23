@@ -676,7 +676,7 @@ impl Files {
         if saved_end <= 3 {
             side.push(self.saved_heading());
         }
-        if self.picker.is_none() && self.prefs.pins.is_empty() {
+        if self.picker.is_none() {
             side.push(
                 text(57, "Drop folders here to pin them")
                     .class("drop-hint")
@@ -2531,6 +2531,108 @@ mod pin_tests {
         assert_eq!(app.prefs.pins, vec![a]);
         let saved = fs::read_to_string(super::state().join("preferences.json")).unwrap();
         assert!(!saved.contains("marks"), "{saved}");
+    }
+    #[test]
+    fn folders_can_be_dropped_to_pin_when_empty_and_when_populated() {
+        struct Metrics;
+        impl TextMeasurer for Metrics {
+            fn measure(
+                &mut self,
+                text: &str,
+                style: &knave_ui::TextStyle,
+                width: f32,
+            ) -> TextLayout {
+                TextLayout {
+                    size: [
+                        (text.chars().count() as f32 * 8.0).min(width),
+                        style.line_height,
+                    ],
+                    carets: vec![],
+                }
+            }
+            fn measure_spans(
+                &mut self,
+                spans: &[knave_ui::TextSpan],
+                style: &knave_ui::TextStyle,
+                width: f32,
+            ) -> TextLayout {
+                let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+                self.measure(&text, style, width)
+            }
+        }
+        let state = scratch();
+        let root = scratch();
+        let (a, b, c) = (
+            root.path().join("a"),
+            root.path().join("b"),
+            root.path().join("c"),
+        );
+        let file = root.path().join("note.txt");
+        for dir in [&a, &b, &c] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(&file, "x").unwrap();
+        TEST_STATE.with(|s| *s.borrow_mut() = Some(state));
+        let mut app = new_files(root.path().to_owned(), None).unwrap();
+        let mut ctx = AppContext::headless([1000., 670.], 1.0);
+        app.render(&mut ctx).unwrap();
+        app.scene.layout(ctx.inner_size(), &mut Metrics);
+
+        let id_of = |app: &Files, path: &Path| {
+            app.items
+                .iter()
+                .find(|e| e.path == path)
+                .expect("item present")
+                .id
+        };
+        let drag_onto = |app: &mut Files, ctx: &mut AppContext, path: &Path, target: u64| {
+            app.scene.layout(ctx.inner_size(), &mut Metrics);
+            let item = app
+                .items
+                .iter()
+                .position(|e| e.path == path)
+                .expect("item present");
+            let from = app.scene.bounds(ElementId(1000 + item as u64)).unwrap();
+            let to = app.scene.bounds(ElementId(target)).unwrap();
+            let start = [from.x + from.width / 2., from.y + from.height / 2.];
+            let end = [to.x + to.width / 2., to.y + to.height / 2.];
+            for input in [
+                Input::PointerDown(start),
+                Input::PointerMove(end),
+                Input::PointerUp(end),
+            ] {
+                if let Some(action) = app.scene.event(input).action {
+                    app.action(action, ctx).unwrap();
+                }
+            }
+            app.scene.layout(ctx.inner_size(), &mut Metrics);
+        };
+
+        // Empty state: drop hint (57) and heading (127) are both present.
+        assert!(app.scene.bounds(ElementId(57)).is_some());
+        assert!(app.scene.bounds(ElementId(127)).is_some());
+
+        // Drop first folder onto the drop hint via real pointer drag.
+        drag_onto(&mut app, &mut ctx, &a, 57);
+        assert_eq!(app.prefs.pins, vec![a.clone()]);
+
+        // Populated state: drop hint (57) stays visible.
+        assert!(app.scene.bounds(ElementId(57)).is_some());
+        assert!(app.scene.bounds(ElementId(127)).is_some());
+
+        // Drop second folder onto the "Pinned" heading (127) via real pointer drag.
+        drag_onto(&mut app, &mut ctx, &b, 127);
+        assert_eq!(app.prefs.pins, vec![a.clone(), b.clone()]);
+
+        // Drop third folder onto the drop hint (57) via real pointer drag.
+        drag_onto(&mut app, &mut ctx, &c, 57);
+        assert_eq!(app.prefs.pins, vec![a.clone(), b.clone(), c.clone()]);
+
+        // Files are rejected on both targets.
+        let file_id = id_of(&app, &file);
+        assert!(app.drop_items(file_id, 57, &ctx).is_err());
+        assert!(app.drop_items(file_id, 127, &ctx).is_err());
+        assert_eq!(app.prefs.pins, vec![a, b, c]);
     }
 }
 #[cfg(test)]
