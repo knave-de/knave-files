@@ -2082,6 +2082,27 @@ impl Application for Files {
                             self.page = i / PAGE;
                             self.render(ctx)?
                         }
+                        if self.mode == 0
+                            && self.picker.is_none()
+                            && let (Some(view), Some(item)) = (
+                                self.scene.bounds(ElementId(80)),
+                                self.scene.bounds(ElementId(1000 + i as u64)),
+                            )
+                        {
+                            let delta = if item.y < view.y {
+                                item.y - view.y
+                            } else if item.y + item.height > view.y + view.height {
+                                item.y + item.height - view.y - view.height
+                            } else {
+                                0.0
+                            };
+                            if delta != 0.0 {
+                                self.scene.event(Input::Scroll {
+                                    position: [view.x + 1.0, view.y + 1.0],
+                                    delta: [0.0, delta],
+                                });
+                            }
+                        }
                     }
                     return Ok(true);
                 }
