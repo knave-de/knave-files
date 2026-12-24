@@ -69,17 +69,26 @@ impl Files {
     }
     /// Select what the rectangle touches, keeping the base selection.
     fn marquee_select(&mut self, ctx: &mut AppContext) -> AppResult {
+        if self.picker.as_ref().is_some_and(|p| !p.multiple) {
+            return Ok(());
+        }
         let top = self.content_top();
         let Some(m) = &self.marquee else {
             return Ok(());
         };
         let rect = m.rect(top);
-        let mut selected = m.base.clone();
+        let mut selected: BTreeSet<usize> = m
+            .base
+            .iter()
+            .copied()
+            .filter(|&i| self.picker_matches(i))
+            .collect();
         for i in self.page_range() {
-            if self
-                .scene
-                .bounds(ElementId(1000 + i as u64))
-                .is_some_and(|r| r.intersection(rect).is_some())
+            if self.picker_matches(i)
+                && self
+                    .scene
+                    .bounds(ElementId(1000 + i as u64))
+                    .is_some_and(|r| r.intersection(rect).is_some())
             {
                 selected.insert(i);
             }
