@@ -656,4 +656,104 @@ mod tests {
         assert!(app.command(17, &mut ctx).is_err());
         assert!(app.inline.rename.is_none());
     }
+    #[test]
+    fn long_name_text_is_never_clipped_in_grid_or_list() {
+        use knave_ui::{DisplayCommand, toolkit::Caret};
+        struct ProportionalMetrics;
+        impl TextMeasurer for ProportionalMetrics {
+            fn measure(
+                &mut self,
+                text: &str,
+                style: &knave_ui::TextStyle,
+                _width: f32,
+            ) -> TextLayout {
+                let mut x = 0.0;
+                let mut carets = Vec::new();
+                for (byte, _) in text.char_indices() {
+                    carets.push(Caret {
+                        byte,
+                        x,
+                        y: 0.0,
+                        height: style.line_height,
+                    });
+                    x += 8.4;
+                }
+                carets.push(Caret {
+                    byte: text.len(),
+                    x,
+                    y: 0.0,
+                    height: style.line_height,
+                });
+                TextLayout {
+                    size: [x, style.line_height],
+                    carets,
+                }
+            }
+            fn measure_spans(
+                &mut self,
+                spans: &[knave_ui::TextSpan],
+                style: &knave_ui::TextStyle,
+                width: f32,
+            ) -> TextLayout {
+                let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+                self.measure(&text, style, width)
+            }
+        }
+        let medium = "medium_filename_here.txt";
+        let long = "this_is_a_very_long_filename_that_does_not_fit_inside_the_box.txt";
+        let ultra = format!("{}.txt", "a_very_long_segment_".repeat(12));
+        for (list, fname) in [
+            (false, medium),
+            (false, long),
+            (false, ultra.as_str()),
+            (true, ultra.as_str()),
+        ] {
+            crate::TEST_STATE.with(|s| *s.borrow_mut() = Some(scratch()));
+            let tmp = scratch();
+            fs::write(tmp.path().join(fname), b"x").unwrap();
+            let mut app = new_files(tmp.path().canonicalize().unwrap(), None).unwrap();
+            app.prefs.defaults.list = Some(list);
+            app.prefs.folders.clear();
+            let mut ctx = AppContext::headless([1000.0, 670.0], 1.0);
+            app.render(&mut ctx).unwrap();
+            app.scene.layout(ctx.inner_size(), &mut ProportionalMetrics);
+            app.select_index(0, false, false);
+            app.start_rename().unwrap();
+            app.render(&mut ctx).unwrap();
+            app.scene.layout(ctx.inner_size(), &mut ProportionalMetrics);
+            // Run two frames so knave-ui applies horizontal scroll offset updates.
+            let _ = app
+                .scene
+                .display_list(ctx.inner_size(), &mut ProportionalMetrics);
+            let dl = app
+                .scene
+                .display_list(ctx.inner_size(), &mut ProportionalMetrics)
+                .clone();
+            let (bounds, clip, align) = dl
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DisplayCommand::Text {
+                        bounds,
+                        text,
+                        clip,
+                        style,
+                        ..
+                    } if text == fname => Some((*bounds, *clip, style.align)),
+                    _ => None,
+                })
+                .expect("rename text draw command");
+            let clip = clip.expect("rename text clip");
+            assert_eq!(align, knave_ui::TextAlign::Start, "list={list} {fname}");
+            // knave-renderer intersects bounds with clip; horizontal bounds must cover the full clip.
+            assert!(
+                bounds.x <= clip.x + 0.5
+                    && bounds.x + bounds.width >= clip.x + clip.width - 0.5
+                    && bounds.height > 0.0
+                    && bounds.y + bounds.height > clip.y
+                    && bounds.y < clip.y + clip.height,
+                "list={list} bounds={bounds:?} does not cover clip={clip:?}"
+            );
+        }
+    }
 }
