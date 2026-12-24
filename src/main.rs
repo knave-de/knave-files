@@ -813,9 +813,13 @@ impl Files {
             if self.cut && self.clip.contains(&e.path) {
                 el = el.class("cut")
             }
-            if self.picker.is_none() {
-                let owner = 60000 + (i % PAGE) as u64;
-                let height = if list { 40. } else { 108. };
+            let owner = 60000 + (i % PAGE) as u64;
+            let height = if list { 40. } else { 108. };
+            if self.picker.is_some() {
+                if !e.folder {
+                    el = context(owner, menu(&[39]), el, height);
+                }
+            } else {
                 el = if trash {
                     context(owner, trash::item_menu(), el, height)
                 } else {
@@ -1141,6 +1145,7 @@ impl Files {
                 | 31
                 | 33
                 | 35
+                | 39
                 | 40
                 | 41
                 | 43
@@ -1919,6 +1924,44 @@ impl Application for Files {
             return Ok(false);
         }
         Ok(true)
+    }
+    fn shortcut(&mut self, e: &KeyEvent, ctx: &mut AppContext) -> AppResult<bool> {
+        if !e.pressed {
+            return Ok(false);
+        }
+        use Key::*;
+        if self.preview.is_some() {
+            if matches!(e.key, Escape | Space) {
+                if !e.repeat {
+                    self.dispatch(74, ctx)?;
+                }
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        // Focused file rows consume Space in the scene before key_event runs.
+        if e.key == Space
+            && !e.modifiers.control
+            && !e.modifiers.alt
+            && !e.modifiers.logo
+            && self.mode == 0
+            && !self.view_menu
+            && !self.editing_path
+            && self.undo.is_none()
+            && self.properties.is_none()
+            && self.inline.rename.is_none()
+            && matches!(
+                self.scene.focus(),
+                Some(ElementId(id)) if (1000..1000 + self.items.len() as u64).contains(&id)
+            )
+        {
+            if !e.repeat {
+                self.start_preview(ctx);
+                self.render(ctx)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
     fn key_event(&mut self, e: &KeyEvent, ctx: &mut AppContext) -> AppResult<bool> {
         if !e.pressed {
