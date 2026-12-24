@@ -184,4 +184,93 @@ mod tests {
         assert!(load(dir.path()).is_err());
         assert!(load(Path::new("/dev/zero")).is_err());
     }
+
+    fn key(key: Key, pressed: bool) -> KeyEvent {
+        let mut e = KeyEvent::new(key, pressed, false, KeyModifiers::default());
+        e.text = (key == Key::Space && pressed).then(|| " ".to_owned());
+        e
+    }
+
+    fn route(app: &mut Files, ctx: &mut AppContext, event: &KeyEvent) -> bool {
+        if app.shortcut(event, ctx).unwrap() {
+            return true;
+        }
+        if app
+            .scene
+            .event(Input::Key {
+                key: event.key,
+                pressed: event.pressed,
+                repeat: event.repeat,
+                modifiers: event.modifiers,
+            })
+            .handled
+        {
+            return false;
+        }
+        app.key_event(event, ctx).unwrap()
+    }
+
+    #[test]
+    fn picker_opens_and_closes_quick_preview_with_space_and_menu() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("note.txt"), b"hello preview").unwrap();
+        let picker = picker::Picker {
+            title: "Open".into(),
+            multiple: true,
+            ..Default::default()
+        };
+        let mut app = new_files(dir.path().canonicalize().unwrap(), Some(picker)).unwrap();
+        let mut ctx = AppContext::headless([1000., 670.], 1.0);
+        app.render(&mut ctx).unwrap();
+
+        // Clicking a file in the picker selects and focuses row 1000.
+        app.dispatch(1000, &mut ctx).unwrap();
+        app.scene.set_focus(Some(ElementId(1000))).unwrap();
+        assert_eq!(app.selected, BTreeSet::from([0]));
+
+        // Space opens Quick Preview even when the file row has focus.
+        assert!(route(&mut app, &mut ctx, &key(Key::Space, true)));
+        assert!(!route(&mut app, &mut ctx, &key(Key::Space, false)));
+        assert!(app.preview.is_some());
+        assert_eq!(app.selected, BTreeSet::from([0]));
+
+        // Space closes Quick Preview and keeps the selection intact.
+        assert!(route(&mut app, &mut ctx, &key(Key::Space, true)));
+        assert!(app.preview.is_none());
+        assert_eq!(app.mode, 0);
+        assert_eq!(app.selected, BTreeSet::from([0]));
+
+        // The picker item context menu exposes Quick Preview (command 39).
+        assert!(matches!(
+            app.scene.widget(ElementId(60000)),
+            Some(Widget::ContextMenu { items, .. })
+                if items.iter().any(|item| matches!(item, MenuItem::Option { id: 39, .. }))
+        ));
+        app.action(Action::Selected(ElementId(60000), 39), &mut ctx)
+            .unwrap();
+        assert!(app.preview.is_some());
+
+        // Escape closes Quick Preview without closing the picker.
+        assert!(route(&mut app, &mut ctx, &key(Key::Escape, true)));
+        assert!(app.preview.is_none());
+        assert_eq!(app.mode, 0);
+    }
+
+    #[test]
+    fn save_picker_keeps_space_for_filename_input() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("note.txt"), b"hello").unwrap();
+        let picker = picker::Picker {
+            title: "Save".into(),
+            save: true,
+            ..Default::default()
+        };
+        let mut app = new_files(dir.path().canonicalize().unwrap(), Some(picker)).unwrap();
+        let mut ctx = AppContext::headless([1000., 670.], 1.0);
+        app.render(&mut ctx).unwrap();
+        app.scene.set_focus(Some(ElementId(96))).unwrap();
+
+        assert!(!route(&mut app, &mut ctx, &key(Key::Space, true)));
+        assert!(app.preview.is_none());
+    }
 }

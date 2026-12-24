@@ -64,11 +64,16 @@ impl Files {
         };
         match target {
             51 => return self.run(Job::Run(sources.into_iter().map(Op::Trash).collect()), ctx),
-            57 => {
-                for path in sources {
+            57 | 127 => {
+                let mut found = false;
+                for path in sources.into_iter().filter(|p| p.is_dir()) {
+                    found = true;
                     if !self.prefs.pins.contains(&path) {
                         self.prefs.pins.push(path)
                     }
+                }
+                if !found {
+                    return Err("Only folders can be pinned".into());
                 }
                 return self.save();
             }
