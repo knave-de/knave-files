@@ -1232,9 +1232,9 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "knave-app"
-version = "0.0.7"
+version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df98fc4a1f36edaa7a114f4a749ed32aade84047e1e8c21ba05879ef40f2d0f"
+checksum = "8621182180bb3d276911843b5a7c43dbdccbd4cd7babb6e990523f7a0ff9f16b"
 dependencies = [
  "arboard",
  "calloop 0.14.5",
@@ -1294,9 +1294,9 @@ dependencies = [
 
 [[package]]
 name = "knave-renderer"
-version = "0.0.7"
+version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11cce65efa73e49aa57b4c340e47728c5f30b320a8b8bb6b5ea1a9373315ca6b"
+checksum = "e4fc73d30461ec65564f771f62964a717493b15cc978f8ea1cd90c703d36165d"
 dependencies = [
  "bytemuck",
  "glyphon",
@@ -1307,9 +1307,9 @@ dependencies = [
 
 [[package]]
 name = "knave-ui"
-version = "0.0.7"
+version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "619327a074e6ff43f1964baa2a3ede9e9d333152746af94be93c70408b4fb414"
+checksum = "7ac83254f2b0b1285d8fcb688a4d3d1a9e49b3c992b41d760fbf00534d6c914e"
 dependencies = [
  "log",
  "resvg",
