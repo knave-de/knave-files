@@ -63,7 +63,6 @@ fn custom_light_monochrome_policy() {
         theme_name: "sample".into(),
         contrast: knave_config::ContrastPreference::High,
         chroma: ChromaPreference::Monochrome,
-        ..Default::default()
     };
     let (policy, path) = selected(&appearance).unwrap();
     assert_eq!(
