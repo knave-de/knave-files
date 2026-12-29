@@ -381,30 +381,19 @@ impl Files {
         self.place_icon(id, label, icon, active)
     }
     pub fn place_icon(&self, id: u64, label: &str, icon: &str, active: bool) -> Element {
-        Element::new(
+        Element::sidebar_item_content(
             id,
-            Widget::Selectable {
-                label: String::new(),
-                selected: active,
-            },
+            label,
+            active,
+            vec![
+                glyph(30000 + 2 * id, icon, self.ink(), 17.),
+                text(30001 + 2 * id, label)
+                    .text_wrap(knave_ui::TextWrap::None)
+                    .ellipsize(true)
+                    .class("place-name")
+                    .layout(Layout::new().width(Length::Fill)),
+            ],
         )
-        .class("place")
-        .layout(Layout {
-            width: Length::Fill,
-            height: Length::Px(36.),
-            flow: Flow::Row,
-            align: Align::Center,
-            gap: 11.,
-            ..Default::default()
-        })
-        .children(vec![
-            glyph(30000 + 2 * id, icon, self.ink(), 18.),
-            text(30001 + 2 * id, label)
-                .text_wrap(knave_ui::TextWrap::None)
-                .ellipsize(true)
-                .class("place-name")
-                .layout(Layout::new().width(Length::Fill)),
-        ])
     }
 }
 
@@ -472,5 +461,65 @@ mod tests {
         let crumbs = fill(&mut app, false, 3);
         assert!(crumbs.is_some(), "the crumb box is painted");
         assert_eq!(crumbs, fill(&mut app, true, 109));
+    }
+    #[test]
+    fn sidebar_uses_unified_native_component_defaults() {
+        use knave_ui::toolkit::{Input, Key, KeyModifiers};
+        let tmp = tempfile::tempdir().unwrap();
+        let home_dir = tmp.path().canonicalize().unwrap();
+        let mut app = crate::new_files(crate::home(), None).unwrap();
+        app.prefs.pins.push(home_dir.clone());
+        let mut ctx = knave_app::AppContext::headless([1000.0, 670.0], 1.0);
+        app.render(&mut ctx).unwrap();
+        let size = ctx.inner_size();
+        app.scene.layout(size, &mut Metrics);
+        let first = app.scene.bounds(ElementId(500)).unwrap();
+        let second = app.scene.bounds(ElementId(501)).unwrap();
+        assert_eq!(first.height, 36.0);
+        assert_eq!(second.height, 36.0);
+        assert_eq!(second.y - (first.y + first.height), 4.0);
+        let surface = app.scene.theme_color("--surface").unwrap();
+        let selected = app.scene.theme_color("--surface-selected").unwrap();
+        let muted = app.scene.theme_color("--text-secondary").unwrap();
+        let accent = app.scene.theme_color("--accent").unwrap();
+        let rest_style = app.scene.computed_style(ElementId(501)).unwrap();
+        assert_eq!(
+            rest_style.style.background.and_then(|p| p.fill),
+            Some(surface)
+        );
+        assert_eq!(rest_style.style.radius, 2.0);
+        // Pinned rows are wrapped in a context menu but still match sidebar-item.
+        let pinned_style = app.scene.computed_style(ElementId(503)).unwrap();
+        assert_eq!(
+            pinned_style.style.background.and_then(|p| p.fill),
+            Some(surface)
+        );
+        assert_eq!(pinned_style.style.radius, 2.0);
+        let active_style = app.scene.computed_style(ElementId(500)).unwrap();
+        assert_eq!(
+            active_style.style.background.and_then(|p| p.fill),
+            Some(selected)
+        );
+        assert_eq!(active_style.style.radius, 7.0);
+        // Keyboard focus on the active row applies the muted border with no outline.
+        app.scene.set_focus(Some(ElementId(500))).unwrap();
+        app.scene.event(Input::Key {
+            key: Key::Tab,
+            modifiers: KeyModifiers::default(),
+            pressed: true,
+            repeat: false,
+        });
+        app.scene.set_focus(Some(ElementId(500))).unwrap();
+        let focused = app.scene.computed_style(ElementId(500)).unwrap();
+        assert_eq!(focused.borders.top.color, muted);
+        assert_eq!(focused.borders.left.color, muted);
+        assert!(focused.outline.is_none_or(|o| o.width == 0.0));
+        let list = app.scene.display_list(size, &mut Metrics);
+        assert!(list.commands.iter().any(|cmd| matches!(
+            cmd,
+            DisplayCommand::Shape { bounds, paint, .. }
+                if bounds.y == first.y + 1.0
+                    && paint.edge_borders.is_some_and(|e| e.left.width == 3.0 && e.left.color == accent)
+        )));
     }
 }

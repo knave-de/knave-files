@@ -43,7 +43,7 @@ Use Settings for global defaults. Changes to view, sorting and hidden files in a
 
 ## Desktop integration
 
-Files follows the desktop Settings portal and uses OpenURI for Open With. In a Knave session, Knave Files is the default FileChooser backend: `xdg-desktop-portal-knave` routes `org.freedesktop.impl.portal.FileChooser` to `knavefiles;gtk`, so the chooser is used whenever Files is installed and falls back to GTK otherwise.
+Files follows Knave’s selected theme, contrast and chroma in a Knave session. Elsewhere it follows the desktop Settings portal. Open With uses OpenURI. In a Knave session, Knave Files is the default FileChooser backend: `xdg-desktop-portal-knave` routes `org.freedesktop.impl.portal.FileChooser` to `knavefiles;gtk`, so the chooser is used whenever Files is installed and falls back to GTK otherwise.
 
 To opt out for your user, copy the installed `knave-portals.conf` to `~/.config/xdg-desktop-portal/knave-portals.conf` and set `org.freedesktop.impl.portal.FileChooser=gtk` (or `none`). A user `knave-portals.conf` replaces the system file, so keep the other entries from the copied file. Starting a new session applies the change.
 
