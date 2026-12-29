@@ -740,6 +740,15 @@ mod tests {
                         style,
                         ..
                     } if text == fname => Some((*bounds, *clip, style.align)),
+                    DisplayCommand::RichText {
+                        bounds,
+                        spans,
+                        clip,
+                        style,
+                        ..
+                    } if spans.iter().map(|s| s.text.as_str()).collect::<String>() == fname => {
+                        Some((*bounds, *clip, style.align))
+                    }
                     _ => None,
                 })
                 .expect("rename text draw command");

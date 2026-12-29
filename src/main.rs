@@ -14,6 +14,7 @@ mod properties;
 mod rename;
 mod search;
 mod selection;
+mod theme;
 mod thumbnails;
 mod trash;
 mod undo;
@@ -637,13 +638,13 @@ impl Files {
         let saved_end = self.places.len();
         self.places
             .extend(self.devices.mounts().map(Path::to_path_buf));
-        let mut side = vec![text(5, "Places").class("section")];
+        let mut side = vec![Element::sidebar_heading(5, "Places")];
         for (i, p) in self.places.iter().take(saved_end.min(500)).enumerate() {
             if i == 2 {
                 if self.picker.is_none() {
                     side.push(self.place(51, "Trash", trash).drop_target())
                 }
-                side.push(text(126, "Devices").class("section"));
+                side.push(Element::sidebar_heading(126, "Devices"));
             }
             if i == 3 {
                 side.push(self.saved_heading())
@@ -686,13 +687,25 @@ impl Files {
         let mut body = vec![];
         if self.wide {
             body.push(
-                scroll(6, panel(7, Flow::Column, side))
-                    .layout(Layout {
-                        width: Length::Px(193.),
-                        height: Length::Fill,
+                scroll(
+                    6,
+                    panel(7, Flow::Column, side).layout(Layout {
+                        flow: Flow::Column,
+                        width: Length::Fill,
+                        gap: 4.,
                         ..Default::default()
-                    })
-                    .class("side"),
+                    }),
+                )
+                .component(knave_ui::toolkit::ComponentKind::Sidebar)
+                .semantics(
+                    knave_ui::toolkit::Semantics::default()
+                        .role(knave_ui::toolkit::Role::Navigation),
+                )
+                .layout(Layout {
+                    width: Length::Px(193.),
+                    height: Length::Fill,
+                    ..Default::default()
+                }),
             )
         }
         if self.mode == 0 {
@@ -1008,7 +1021,7 @@ impl Files {
     }
     /// The "Pinned" sidebar heading; dropping folders on it pins them.
     fn saved_heading(&self) -> Element {
-        let heading = text(127, "Pinned").class("section");
+        let heading = Element::sidebar_heading(127, "Pinned");
         if self.picker.is_none() {
             heading.drop_target()
         } else {
@@ -1625,6 +1638,14 @@ impl Application for Files {
     fn modifiers_changed(&mut self, mods: KeyModifiers) {
         self.modifiers = mods
     }
+    fn refresh_theme(
+        &mut self,
+        _text: &mut dyn knave_ui::toolkit::TextMeasurer,
+        ctx: &mut AppContext,
+    ) -> AppResult {
+        self.render(ctx)
+    }
+
     fn resized(&mut self, ctx: &mut AppContext) -> AppResult {
         self.render(ctx)
     }
@@ -2324,11 +2345,13 @@ fn main() -> AppResult {
     .canonicalize()?;
     let app = new_files(dir, picker)?;
     knave_app::run_with_options(
-        WindowOptions::new("Knave Files", [1000., 670.])
-            .min_size([680., 400.])
-            .app_id("knave-files")
-            .file_drag(app.picker.is_none())
-            .portal_parent(app.picker.as_ref().and_then(|picker| picker.parent.clone())),
+        theme::configure(
+            WindowOptions::new("Knave Files", [1000., 670.])
+                .min_size([680., 400.])
+                .app_id("knave-files")
+                .file_drag(app.picker.is_none())
+                .portal_parent(app.picker.as_ref().and_then(|picker| picker.parent.clone())),
+        ),
         app,
     )
 }
